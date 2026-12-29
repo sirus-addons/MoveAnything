@@ -36,11 +36,6 @@ local IsShiftKeyDown = IsShiftKeyDown
 local PlaySound = PlaySound
 local UnitName = UnitName
 
-local CONTAINER_WIDTH = 192
-local VISIBLE_CONTAINER_SPACING = 3
-local CONTAINER_SCALE = 0.75
-local CONTAINER_SPACING = 0
-
 local UIParent = UIParent
 
 local MOVANY = _G.MOVANY
@@ -90,7 +85,7 @@ end
 
 local API
 
-MADB = {
+MADB = type(MADB) == "table" and MADB or {
 	tooltips = true,
 	characters = {},
 	profiles = {},
@@ -153,6 +148,9 @@ local MovAny = {
 		["AlwaysUpFrame2"] = true,
 		["AlwaysUpFrame3"] = true,
 		["CompactRaidFrameManager"] = true,
+		["CompactRaidFrameContainer"] = true,
+		["PartyFrame"] = true,
+		["BossTargetFrameContainer"] = true,
 	},
 	lForcedLock = {
 		["Boss1TargetFrame"] = true,
@@ -260,8 +258,9 @@ local MovAny = {
 		ContainerFrame13 = "KeyRingFrame",
 	},
 	lFrameNameRewrites = {
-		--CompactRaidFrameContainer = "RaidUnitFramesMover",
-		--CompactRaidFrameManager = "RaidUnitFramesManagerMover",
+		RaidUnitFramesMover = "CompactRaidFrameContainer",
+		MonkHarmonyBarMover = "MonkHarmonyBar",
+		ShardBarFrame = "WarlockPowerFrame",
 		TargetOfFocusDebuffsMover = "FocusFrameToTDebuffsMover",
 		PVPParentFrame = "PVPFrame",
 	},
@@ -409,17 +408,12 @@ local MovAny = {
 		[40] = {"Interface\\ContainerFrame\\UI-Bag-5x4", 256, 256, 459},
 	},
 
-	--X: hook replacements
-	ContainerFrame_GenerateFrame = function(frame, size, id)
-		MovAny:GrabContainerFrame(frame, MovAny:GetBag(id))
-	end,
-
-	hCreateFrame = function(frameType, name, parent, inherit, dontHook)
-		if name and not MovAny.lForceProtected[name] then
-			if dontHook == "MADontHook" then
-				return
-			end
-			API:SyncElement(name)
+	hCreateFrame = function(frameType, name)
+		if not name or not MovAny.inited then return end
+		MovAny:QueueFrame(name)
+		if MovAny.waitingFor[name] then
+			MovAny.waitingFor[name] = nil
+			MovAny.syncHandler:Show()
 		end
 	end,
 
@@ -436,63 +430,7 @@ local MovAny = {
 		API:SyncElement("ReputationWatchBar")
 	end,
 
-	hCaptureBar_Create = function(id)
-		local f = MovAny.oCaptureBar_Create(id)
-		local e = API:GetElement("WorldStateCaptureBar1")
-		if e then
-			e:Sync()
-			if not e.userData or not e.userData.pos then
-				f:ClearAllPoints()
-				f:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", 0, -175)
-			end
-		end
-		return f
-	end,
-
-	hAchievementAlertFrame_OnLoad = function(f)
-		f.RegisterForClicks = MovAny.fVoid
-		MovAny.oAchievementAlertFrame_OnLoad(f)
-		API:SyncElement(f:GetName())
-	end,
-
-	hAchievementAlertFrame_GetAlertFrame = function()
-		local f = MovAny.oAchievementAlertFrame_GetAlertFrame()
-		if not f then
-			return
-		end
-		API:SyncElement(f:GetName())
-		return f
-	end,
 }
-if CompactRaidFrameManager_Expand then
-	hooksecurefunc("CompactRaidFrameManager_Expand", function(self)
-		if InCombatLockdown() then
-			return
-		end
-		if MovAny:IsModified(self) then
-			MovAny:UnlockPoint(self)
-			local point, relativeTo, relativePoint, xOfs, yOfs = self:GetPoint(1)
-			MovAny:ClearAllPoints(self)
-			MovAny:SetPoint(self, "TOPLEFT", UIParent, "TOPLEFT", xOfs + 175, yOfs)
-			MovAny:LockPoint(self)
-		end
-	end)
-end
-
-if CompactRaidFrameManager_Collapse then
-	hooksecurefunc("CompactRaidFrameManager_Collapse", function(self)
-		if InCombatLockdown() then
-			return
-		end
-		if MovAny:IsModified(self) then
-			MovAny:UnlockPoint(self)
-			local point, relativeTo, relativePoint, xOfs, yOfs = self:GetPoint(1)
-			MovAny:ClearAllPoints(self)
-			MovAny:SetPoint(self, "TOPLEFT", UIParent, "TOPLEFT", xOfs - 175, yOfs)
-			MovAny:LockPoint(self)
-		end
-	end)
-end
 _G.MovAny = MovAny
 
 BINDING_HEADER_MOVEANYTHING = "MoveAnything"
@@ -539,7 +477,7 @@ function MovAny:Load()
 		end
 	end
 
-	if tlen(MADB.profiles) == 0 then
+	if type(MADB.profiles) ~= "table" or not next(MADB.profiles) then
 		MADB.autoShowNext = true
 	end
 
@@ -674,9 +612,6 @@ function MovAny:Boot()
 	if not MADB.dontHookCreateFrame and CreateFrame then
 		hooksecurefunc("CreateFrame", self.hCreateFrame)
 	end
-	if ContainerFrame_GenerateFrame then
-		hooksecurefunc("ContainerFrame_GenerateFrame", self.ContainerFrame_GenerateFrame)
-	end
 	if ShowUIPanel then
 		hooksecurefunc("ShowUIPanel", self.SyncUIPanels)
 	end
@@ -692,25 +627,40 @@ function MovAny:Boot()
 	if GameTooltip and GameTooltip.SetBagItem then
 		hooksecurefunc(GameTooltip, "SetBagItem", self.hGameTooltip_SetBagItem)
 	end
-	if updateContainerFrameAnchors then
-		hooksecurefunc("updateContainerFrameAnchors", self.hUpdateContainerFrameAnchors)
+	if UpdateContainerFrameAnchors then
+		hooksecurefunc("UpdateContainerFrameAnchors", self.hUpdateContainerFrameAnchors)
 	end
-	if ExtendedUI and ExtendedUI.CAPTUREPOINT then
-		self.oCaptureBar_Create = ExtendedUI.CAPTUREPOINT.create
-		ExtendedUI.CAPTUREPOINT.create = self.hCaptureBar_Create
+	if ExtendedUI and ExtendedUI.CAPTUREPOINT and ExtendedUI.CAPTUREPOINT.create then
+		hooksecurefunc(ExtendedUI.CAPTUREPOINT, "create", function()
+			MovAny:QueueFrame("WorldStateCaptureBar1")
+		end)
 	end
 	if AchievementAlertFrame_OnLoad then
-		self.oAchievementAlertFrame_OnLoad = AchievementAlertFrame_OnLoad
-		AchievementAlertFrame_OnLoad = self.hAchievementAlertFrame_OnLoad
+		hooksecurefunc("AchievementAlertFrame_OnLoad", function(frame)
+			MovAny:QueueFrame(frame:GetName())
+		end)
 	end
-	if AchievementAlertFrame_GetAlertFrame then
-		self.oAchievementAlertFrame_GetAlertFrame = AchievementAlertFrame_GetAlertFrame
-		AchievementAlertFrame_GetAlertFrame = self.hAchievementAlertFrame_GetAlertFrame
+	if AchievementAlertFrame_ShowAlert then
+		hooksecurefunc("AchievementAlertFrame_ShowAlert", function()
+			MovAny:QueueFrame("AchievementAlertFrame1")
+			MovAny:QueueFrame("AchievementAlertFrame2")
+		end)
 	end
 	if EditModeManagerFrame then
-		EditModeManagerFrame:HookScript("OnHide", function()
-			MovAny:SyncAllFrames()
-		end)
+		local function UpdateLayout()
+			MovAny.refreshLayout = true
+			MovAny.syncHandler:Show()
+		end
+		if EditModeManagerFrame.ExitEditMode then
+			hooksecurefunc(EditModeManagerFrame, "ExitEditMode", UpdateLayout)
+		else
+			EditModeManagerFrame:HookScript("OnHide", UpdateLayout)
+		end
+		if EditModeManagerFrame.UpdateLayoutInfo then
+			hooksecurefunc(EditModeManagerFrame, "UpdateLayoutInfo", UpdateLayout)
+		elseif EditModeManagerFrame.SelectLayout then
+			hooksecurefunc(EditModeManagerFrame, "SelectLayout", UpdateLayout)
+		end
 	end
 
 	self.inited = true
@@ -741,7 +691,7 @@ function MovAny:OnPlayerLogout()
 end
 
 function MovAny:VerifyData()
-	if MoveAnything_CharacterSettings then
+	if type(MoveAnything_CharacterSettings) == "table" and (type(MADB.profiles) ~= "table" or not next(MADB.profiles)) then
 		MADB.profiles = {}
 		for i, v in pairs(MoveAnything_CharacterSettings) do
 			if type(v) == "table" then
@@ -810,9 +760,11 @@ function MovAny:VerifyData()
 				opt.orgScale = nil
 				opt.originalAlpha = nil
 				opt.origAlpha = nil
+				opt.orgAlpha, opt.orgFrameStrata, opt.orgBackdropAlpha = nil, nil, nil
+				opt.orgClampToScreen, opt.orgEnableMouse, opt.orgMovable = nil, nil, nil
 				opt.MANAGED_FRAME = nil
 				opt.UIPanelWindows = nil
-				if type(opt.scale) == "number" then
+				if type(opt.scale) == "number" and opt.scale > 0 then
 					if opt.scale > 0.991 and opt.scale < 1.009 then
 						opt.scale = 1
 					end
@@ -822,7 +774,7 @@ function MovAny:VerifyData()
 				if opt.x ~= nil and opt.y ~= nil then
 					local f = _G[fn]
 					local fRel = self:ForcedDetachFromParent(fn, opt)
-					local p
+					local p = fRel
 					if not fRel then
 						p = f and f.GetParent and f:GetParent() ~= nil and f:GetParent():GetName() or "UIParent"
 					end
@@ -836,8 +788,11 @@ function MovAny:VerifyData()
 				if type(opt.pos) == "table" then
 					local relTo = opt.pos[2]
 					if type(relTo) == "table" and relTo.GetName and relTo:GetName() then
-						opt.pos[2] = relTo:GetName()
+						relTo = relTo:GetName()
 					end
+					local relative = self.lFrameNameRewrites[relTo] or relTo
+					opt.pos[2] = type(relative) == "string" and relative ~= "" and relative ~= fn and relative or "UIParent"
+					opt.pos[4], opt.pos[5] = tonumber(opt.pos[4]) or 0, tonumber(opt.pos[5]) or 0
 				end
 				--[[if opt.width and opt.originalWidth and opt.width == opt.originalWidth then
 					opt.width = nil
@@ -851,7 +806,9 @@ function MovAny:VerifyData()
 						tinsert(remList, rewriteName)
 					else
 						tinsert(remList, rewriteName)
-						addList[fn] = opt
+						if not addList[fn] or rewriteName == "ObjectiveTrackerFrameMover" then
+							addList[fn] = opt
+						end
 					end
 				elseif not self:IsModified(fn, nil, opt) then
 					tinsert(remList, fn)
@@ -862,17 +819,15 @@ function MovAny:VerifyData()
 			MADB.profiles[pi].frames[v] = nil
 		end
 		for i, opt in pairs(addList) do
-			MADB.profiles[pi].frames[i] = opt
+			if not profile.frames[i] then profile.frames[i] = opt end
 		end
 	end
 
-	self.lFrameNameRewrites = nil
-	self.lDeleteFrameNames = nil
 end
 
 function MovAny:VerifyFrameData(fn)
 	local e = API:GetElement(fn)
-	if e.userData and not e:IsModified() then
+	if e and e.userData and not e:IsModified() then
 		e:SetUserData(nil)
 		MovAny.userData[fn] = nil
 	end
@@ -895,6 +850,7 @@ function MovAny:ForcedDetachFromParent(fn, opt)
 end
 
 function MovAny:ErrorNotInCombat(f, quiet)
+	if f and self:IsEditModeFrame(f) and self:IsEditing() then return true end
 	if f and self:IsProtected(f) and InCombatLockdown() then
 		if not quiet then
 			maPrint(string.format(MOVANY.FRAME_PROTECTED_DURING_COMBAT, f:GetName()))
@@ -909,6 +865,7 @@ function MovAny:IsTakenFrame(f)
 	end
 	local p = f:GetParent()
 	while p and p ~= UIParent do
+		if p.IsForbidden and p:IsForbidden() then return true end
 		if p == Bartender4.UIHider or string.match(p:GetName() or "", "^BT4Bar") then
 			return true
 		end
@@ -923,7 +880,7 @@ function MovAny:IsValidObject(f, silent)
 	if not f then
 		return
 	end
-	if type(f) ~= "table" then
+	if type(f) ~= "table" or (f.IsForbidden and f:IsForbidden()) or not f.GetName or not f.GetObjectType or not f:GetName() then
 		if not silent then
 			maPrint(string.format(MOVANY.UNSUPPORTED_TYPE, type(f)))
 		end
@@ -959,11 +916,65 @@ function MovAny:IsValidObject(f, silent)
 	return true
 end
 
+function MovAny:IsEditing()
+	return EditModeManagerFrame and EditModeManagerFrame.IsEditModeActive and EditModeManagerFrame:IsEditModeActive()
+end
+
+function MovAny:QueueFrame(name)
+	if not name or not self.userData or not self.userData[name] then return end
+	local e = API:GetElement(name)
+	if e and not e.refuseSync and not self.userData[name].disabled then
+		self.pendingFrames[name] = e
+		self.syncHandler:Show()
+	end
+end
+
+function MovAny:QueueGroupFrames()
+	if not self.userData then return end
+	for name in pairs(self.userData) do
+		if name:match("^CompactRaid") or name:match("^CompactParty") or name:match("^PartyMemberFrame")
+			or name == "PartyFrame" or name == "BossTargetFrameContainer" then
+			self:QueueFrame(name)
+		end
+	end
+end
+
+function MovAny:DeferChange(method, ...)
+	if not InCombatLockdown() and not self:IsEditing() then return end
+	tinsert(self.pendingChanges, {method, ...})
+	return true
+end
+
+function MovAny:ApplyChanges(resuming)
+	if InCombatLockdown() or self:IsEditing() then return end
+	local updates = self.pendingChanges
+	self.pendingChanges = {}
+	for _, args in ipairs(updates) do
+		self[args[1]](self, unpack(args, 2))
+	end
+	if self.refreshLayout then
+		self.refreshLayout = nil
+		self:SyncAllFrames()
+	elseif not resuming or not MADB.dontSyncWhenLeavingCombat then
+		self:SyncFrames()
+	end
+end
+
+MovAny.waitingFor = {}
+MovAny.pendingChanges = {}
+MovAny.syncHandler = CreateFrame("Frame")
+MovAny.syncHandler:Hide()
+MovAny.syncHandler:SetScript("OnUpdate", function(self)
+	self:Hide()
+	if MovAny.inited then MovAny:ApplyChanges() end
+end)
+
 function MovAny:SyncAllFrames(dontReset)
 	if not self.rendered then
 		dontReset = true
 	end
 	table.wipe(self.pendingFrames)
+	table.wipe(self.waitingFor)
 	if type(self.userData) == "table" then
 		for i, v in pairs(self.userData) do
 			if i ~= "ArenaEnemyFrames" then
@@ -975,56 +986,38 @@ function MovAny:SyncAllFrames(dontReset)
 end
 
 function MovAny:SyncFrames(dontReset)
-	if not self.inited or self.syncingFrames then
-		return
-	end
-
-	local i = 0
-	for k in pairs(self.pendingFrames) do
-		i = i + 1
-		break
-	end
-	if i == 0 and not next(self.pendingActions) then
-		return
-	end
+	if not self.inited or self.syncingFrames or InCombatLockdown() or self:IsEditing() then return end
+	if not next(self.pendingFrames) and not next(self.pendingActions) then return end
 	self.syncingFrames = true
 
-	local f, parent, handled
-	local skippedFrames = {}
-
-	if dontReset then
-		for fn, e in pairs(self.pendingFrames) do
-			f = _G[fn]
-			if f and not e.noMove then
-				self:UnanchorRelatives(e, f, e.userData)
-			end
-		end
-	end
-
-	for fn, e in pairs(self.pendingFrames) do
-		if not self:GetMoverByFrame(fn) then
+	local queued = self.pendingFrames
+	self.pendingFrames = {}
+	for fn, e in pairs(queued) do
+		if not self:GetMoverByFrame(fn) and e:IsModified() and not e.userData.disabled and not e.refuseSync then
 			self.curSync = e
-
-			local _, ret = xpcall(function()
+			local ok, done = xpcall(function()
+				local f = _G[fn]
+				if dontReset and f and not e.noMove and self:IsValidObject(f, true) then
+					self:UnanchorRelatives(e, f, e.userData)
+				end
 				return e:Sync()
-			end, self.SyncErrorHandler, self)
-			if not ret or self.syncError then
-				skippedFrames[fn] = e
+			end, self.SyncErrorHandler)
+			if not ok or not done or self.syncError then
+				self.pendingFrames[fn] = e
 			end
-
 			self.curSync = nil
 			self.syncError = nil
 		end
 	end
-	self.pendingFrames = skippedFrames
 
-	local postponed = {}
-	for k, f in pairs(self.pendingActions) do
-		if f() then
-			tinsert(postponed, f)
+	local actions = self.pendingActions
+	self.pendingActions = {}
+	for key, action in pairs(actions) do
+		local ok, retry = xpcall(action, geterrorhandler())
+		if ok and retry and not self.pendingActions[key] then
+			self.pendingActions[key] = action
 		end
 	end
-	self.pendingActions = postponed
 
 	self:SyncUIPanels()
 
@@ -1070,11 +1063,12 @@ function MovAny.SyncErrorHandler(msg, frame, stack,  ...)
 end
 
 function MovAny:IsProtected(f)
-	if not f then
+	if type(f) ~= "table" then
 		return
 	end
-	local isProtected = f:IsProtected()
-	if isProtected or f.MAProtected or MovAny.lForceProtected[f:GetName()] then
+	if f.IsForbidden and f:IsForbidden() then return true end
+	local isProtected = f.IsProtected and f:IsProtected()
+	if isProtected or f.MAProtected or self:IsEditModeFrame(f) or f.GetName and MovAny.lForceProtected[f:GetName()] then
 		return true
 	else
 		return nil
@@ -1082,7 +1076,7 @@ function MovAny:IsProtected(f)
 end
 
 function MovAny:GetCharacterIndex()
-	return GetCVar("realmName").." "..UnitName("player")
+	return (GetCVar("realmName") or GetRealmName()).." "..UnitName("player")
 end
 
 function MovAny:ClearUserData(fn)
@@ -1136,29 +1130,37 @@ function MovAny.hShow(f, ...)
 	end
 end
 
-function MovAny:LockVisibility(f, dontHide)
-	if not f then
-		return
+local function KeepHidden(frame)
+	if not frame.MAParentMoved or frame:GetParent() == MovAny.HiddenFrame then return end
+	frame.MAParentOriginal = frame:GetParent()
+	if InCombatLockdown() or MovAny:IsEditing() then
+		MovAny.pendingActions[frame] = function() KeepHidden(frame) end
+	else
+		frame:SetParent(MovAny.HiddenFrame)
 	end
-	if f.MAHidden then
-		return
-	end
-	f.MAHidden = true
+end
 
+function MovAny:LockVisibility(f, dontHide)
+	if not f then return end
+	if self:IsProtected(f) and (InCombatLockdown() or self:IsEditing()) then
+		self.pendingActions[f] = function() self:LockVisibility(f, dontHide) end
+		return
+	end
+	self.pendingActions[f] = nil
+	if f.MAHidden then return end
+	f.MAHidden = true
 	f.MAWasShown = f:IsShown()
 
-	if not dontHide and MovAny:IsProtected(f) then
-		if not f.MAParentOriginal then
-			f.MAParentOriginal = f:GetParent()
+	if not dontHide and self:IsProtected(f) and f.SetParent then
+		if not f.MAHideHook then
+			hooksecurefunc(f, "SetParent", KeepHidden)
+			f.MAHideHook = true
 		end
-		f.SetParent = nil
-		f:SetParent(MovAny.HiddenFrame)
-		f.SetParent = function(this, parent)
-			f.MAParentNew = parent
-		end
+		f.MAParentMoved = true
+		KeepHidden(f)
 		return
 	end
-	
+
 	if not f.MAShowHook then
 		hooksecurefunc(f, "Show", MovAny.hShow)
 		f.MAShowHook = true
@@ -1170,33 +1172,31 @@ function MovAny:LockVisibility(f, dontHide)
 end
 
 function MovAny:UnlockVisibility(f)
-	if not f then
+	if not f then return end
+	if self:IsProtected(f) and (InCombatLockdown() or self:IsEditing()) then
+		self.pendingActions[f] = function() self:UnlockVisibility(f) end
 		return
 	end
-	if not f.MAHidden then
-		return
-	end
+	self.pendingActions[f] = nil
+	if not f.MAHidden then return end
 	f.MAHidden = nil
 
-	if f.MAWasShown then
-		f.MAWasShown = nil
+	if f.MAParentMoved then
+		f.MAParentMoved = nil
+		if f:GetParent() == self.HiddenFrame then f:SetParent(f.MAParentOriginal) end
+		f.MAParentOriginal = nil
+	elseif f.MAWasShown then
 		if f.ShowBase then
 			f:ShowBase()
 		else
 			f:Show()
 		end
 	end
-
-	if f.MAParentOriginal then
-		f.SetParent = nil
-		f:SetParent(f.MAParentNew or f.MAParentOriginal)
-		f.MAParentOriginal = nil
-		f.MAParentNew = nil
-	end
+	f.MAWasShown = nil
 end
 
 function MovAny:IsEditModeFrame(f)
-	return f.system ~= nil and f.SetPointBase ~= nil
+	return type(f) == "table" and f.system ~= nil and f.SetPointBase ~= nil and f.ClearAllPointsBase ~= nil
 end
 
 function MovAny:SetPoint(f, ...)
@@ -1218,7 +1218,7 @@ function MovAny:ClearAllPoints(f)
 end
 
 function MovAny:SetScale(f, scale)
-	if self:IsEditModeFrame(f) then
+	if self:IsEditModeFrame(f) and f.SetScaleBase then
 		f:SetScaleBase(scale)
 	else
 		f:SetScale(scale)
@@ -1227,31 +1227,36 @@ end
 
 function MovAny:ApplyEditModeAnchor(f)
 	local info = f.systemInfo
-	if not info then
+	if not info or not info.anchorInfo or self:IsEditing() then
 		return
 	end
-	if f.isManagedFrame or (f.ApplySystemAnchor ~= EditModeSystemMixin.ApplySystemAnchor and f ~= PlayerFrame) then
+	if f.ApplySystemAnchor and (f.isManagedFrame or ((not EditModeSystemMixin or f.ApplySystemAnchor ~= EditModeSystemMixin.ApplySystemAnchor) and f ~= PlayerFrame)) then
 		f:ApplySystemAnchor()
 		return
 	end
 	local scale = f:GetScale()
 	f:ClearAllPointsBase()
 	for _, anchor in ipairs({info.anchorInfo, info.anchorInfo2}) do
-		f:SetPointBase(anchor.point, anchor.relativeTo, anchor.relativePoint, anchor.offsetX / scale, anchor.offsetY / scale)
+		f:SetPointBase(anchor.point, anchor.relativeTo, anchor.relativePoint, (anchor.offsetX or 0) / scale, (anchor.offsetY or 0) / scale)
 	end
 end
 
 function MovAny:UnmanageFrame(f)
-	if not f.isManagedFrame or not f.layoutParent or InCombatLockdown() then
+	if not f.isManagedFrame or InCombatLockdown() or self:IsEditing() then return end
+	local manager = f.GetManagedFrameContainer and f:GetManagedFrameContainer() or f.layoutParent
+	if not manager or not manager.RemoveManagedFrame then
 		return
 	end
 	local left, bottom, scale = f:GetLeft(), f:GetBottom(), f:GetEffectiveScale()
+	f.MALayoutState = f.MALayoutState or {ignore = f.ignoreFramePositionManager}
+	f.MALayoutState.manager = manager
+	f.MAOrgParent = f.MAOrgParent or f:GetParent()
 	f.ignoreFramePositionManager = true
-	f.layoutParent:RemoveManagedFrame(f)
+	manager:RemoveManagedFrame(f)
 	if f:GetParent() ~= UIParent then
 		f:SetParent(UIParent)
 	end
-	if left then
+	if left and bottom then
 		scale = scale / f:GetEffectiveScale()
 		self:ClearAllPoints(f)
 		self:SetPoint(f, "BOTTOMLEFT", UIParent, "BOTTOMLEFT", left * scale, bottom * scale)
@@ -1262,7 +1267,7 @@ function MovAny.hSetPoint(f, ...)
 	if not f then
 		return
 	end
-	if f.MAPoint and not (f.system and f.isSelected) then
+	if f.MAPoint and not (f.system and (f.isSelected or MovAny:IsEditing())) then
 		local fn = f:GetName()
 
 		if fn and string.match(fn, "^ContainerFrame[1-9][0-9]*$") then
@@ -1305,7 +1310,7 @@ function MovAny:LockPoint(f, opt)
 		return
 	end
 	if not f.MAPoint then
-		if f:GetName() and (MovAny.lForcedLock[f:GetName()] or (opt and opt.forcedLock))  then
+		if not self:IsProtected(f) and f:GetName() and (MovAny.lForcedLock[f:GetName()] or (opt and opt.forcedLock)) then
 			if not f.MASetPoint then
 				f.MASetPoint = f.SetPoint
 				f.SetPoint = MovAny.fVoid
@@ -1315,7 +1320,7 @@ function MovAny:LockPoint(f, opt)
 				hooksecurefunc(f, "SetPoint", MovAny.hSetPoint)
 				f.MALockPointHook = true
 			end
-			f.MAPoint = {f:GetPoint(1)}
+			if f:GetNumPoints() > 0 then f.MAPoint = {f:GetPoint(1)} end
 		end
 	end
 end
@@ -1325,6 +1330,10 @@ function MovAny:UnlockPoint(f)
 		return
 	end
 	f.MAPoint = nil
+	if f.MASetPoint and f.SetPoint == MovAny.fVoid then
+		f.SetPoint = f.MASetPoint
+		f.MASetPoint = nil
+	end
 end
 
 function MovAny:LockParent(f)
@@ -1440,10 +1449,10 @@ function MovAny.hSetScale(f)
 	if not f then
 		return
 	end
-	if f.MAScaled and not (f.system and f.isSelected) then
+	if f.MAScaled and not (f.system and (f.isSelected or MovAny:IsEditing())) then
 		local fn = f:GetName()
 
-		if string.match(fn, "^ContainerFrame[1-9][0-9]*$") then
+		if fn and string.match(fn, "^ContainerFrame[1-9][0-9]*$") then
 			local bag = MovAny:GetBagInContainerFrame(f)
 			if not bag then
 				if MovAny:IsProtected(f) and InCombatLockdown() then
@@ -1451,7 +1460,7 @@ function MovAny.hSetScale(f)
 						if MovAny:IsProtected(f) and InCombatLockdown() then
 							return true
 						end
-						MovAny:Rescale(f, f.MAScaled)
+						if f.MAScaled then MovAny:Rescale(f, f.MAScaled) end
 					end
 				else
 					MovAny:Rescale(f, f.MAScaled)
@@ -1475,19 +1484,12 @@ function MovAny.hSetScale(f)
 end
 
 function MovAny:LockScale(f)
-	if not f then
-		return
+	if not f or not f.SetScale or f.MAScaled then return end
+	if not f.MALockScaleHook and not f.MAEditModeScale then
+		hooksecurefunc(f, "SetScale", MovAny.hSetScale)
+		f.MALockScaleHook = true
 	end
-	if f.SetScale and not f.MAScaled then
-		local meta = getmetatable(f).__index
-		if not meta.MAScaleHook then
-			if meta.SetScale then
-				hooksecurefunc(meta, "SetScale", MovAny.hSetScale)
-			end
-			meta.MAScaleHook = true
-		end
-		f.MAScaled = f:GetScale()
-	end
+	f.MAScaled = f:GetScale()
 end
 
 function MovAny:UnlockScale(f)
@@ -1498,7 +1500,7 @@ function MovAny:UnlockScale(f)
 end
 
 function MovAny:Rescale(f, scale)
-	if not f then
+	if not f or not scale or scale <= 0 then
 		return
 	end
 	MovAny:UnlockScale(f)
@@ -1506,7 +1508,7 @@ function MovAny:Rescale(f, scale)
 	MovAny:LockScale(f)
 end
 
-function MovAny.hSyncIfScaled(self, f)
+function MovAny.hSyncIfScaled(f)
 	if not f then
 		return
 	end
@@ -1540,14 +1542,12 @@ function MovAny:HookFrame(e, f, dontUnanchor, runBeforeInteract)
 			return
 		end
 	end
-	if InCombatLockdown() and MovAny:IsProtected(f) then
-		return
-	end
+	if self:ErrorNotInCombat(f, true) then return end
 	if not self:IsValidObject(f) then
 		return
 	end
 
-	if e and EditModeManagerFrame and (f == MinimapCluster or EditModeUtil:IsRightAnchoredActionBar(f) or EditModeUtil:IsBottomAnchoredActionBar(f)) then
+	if e and EditModeUtil and (f == MinimapCluster or EditModeUtil:IsRightAnchoredActionBar(f) or EditModeUtil:IsBottomAnchoredActionBar(f)) then
 		e.noMove = 1
 	end
 
@@ -1564,7 +1564,7 @@ function MovAny:HookFrame(e, f, dontUnanchor, runBeforeInteract)
 		return
 	end
 
-	if self:IsEditModeFrame(f) and not f.MAEditModeScale then
+	if self:IsEditModeFrame(f) and f.SetScaleBase and not f.MAEditModeScale then
 		f.MAEditModeScale = f:GetScale()
 		hooksecurefunc(f, "SetScale", MovAny.hEditModeSetScale)
 	end
@@ -1583,18 +1583,14 @@ function MovAny:HookFrame(e, f, dontUnanchor, runBeforeInteract)
 		f.orgScale = f:GetScale()
 		f.scale = f:GetScale()
 	end
-	if f.SetMovable and e and not e.noMove and not self:IsEditModeFrame(f) then
-		if f:IsUserPlaced() then
-			f.MAWasUserPlaced = true
-		end
-		if f:IsMovable() then
-			f.MAWasMovable = true
-		end
-		if f:IsResizable() then
-			f.MAWasResizable = true
-		end
+	if not f.MAPlacement and f.SetMovable and e and not e.noMove and not self:IsEditModeFrame(f) then
+		f.MAPlacement = {movable = f:IsMovable(), placed = f:IsUserPlaced()}
 		f:SetMovable(true)
-		if f ~= MainMenuBar then
+		if f ~= MainMenuBar and not f.MAPlacement.placed then
+			if f.GetDontSavePosition and f.SetDontSavePosition and not f:GetDontSavePosition() then
+				f:SetDontSavePosition(true)
+				f.MAPlacement.preventedSave = true
+			end
 			f:SetUserPlaced(true)
 		end
 	end
@@ -1641,7 +1637,9 @@ function MovAny:IsModified(fn, var, opt)
 			if opt[var] then
 				return true
 			end
-		elseif opt.pos or opt.hidden or opt.scale ~= nil or opt.alpha ~= nil or opt.frameStrata ~= nil or opt.disableLayerArtwork ~= nil or opt.disableLayerBackground ~= nil or opt.disableLayerBorder ~= nil or opt.disableLayerHighlight ~= nil or opt.disableLayerOverlay ~= nil or opt.unregisterAllEvents ~= nil or opt.groups ~= nil or opt.forcedLock ~= nil then
+		elseif opt.pos or opt.hidden or opt.scale ~= nil or opt.alpha ~= nil or opt.frameStrata ~= nil or
+			opt.width ~= nil or opt.height ~= nil or opt.backdropAlpha ~= nil or opt.clampToScreen ~= nil or
+			opt.enableMouse ~= nil or opt.movable ~= nil or opt.disableLayerArtwork ~= nil or opt.disableLayerBackground ~= nil or opt.disableLayerBorder ~= nil or opt.disableLayerHighlight ~= nil or opt.disableLayerOverlay ~= nil or opt.unregisterAllEvents ~= nil or opt.groups ~= nil or opt.forcedLock ~= nil then
 			return true
 		end
 	else
@@ -1765,7 +1763,7 @@ end
 
 function MovAny:GetDefaultFrameParent(f)
 	local c = f
-	while c and c ~= UIParent and c ~= nil do
+	while c and c ~= UIParent and c ~= WorldFrame and not (c.IsForbidden and c:IsForbidden()) do
 		if c.GetName and c:GetName() ~= nil and c:GetName() ~= "" then
 			local m = string.match(c:GetName(),"^ContainerFrame[1-9][0-9]*$")
 			if m then
@@ -1778,7 +1776,7 @@ function MovAny:GetDefaultFrameParent(f)
 			local maParent = c.MAParent
 			if maParent then
 				if type(maParent) == "string" then
-					maParent = self:CreateVM(maParent)
+					maParent = _G[maParent] or self:CreateVM(maParent)
 				end
 				return maParent
 			end
@@ -1800,11 +1798,10 @@ end
 
 function MovAny:GetTopFrameParent(f)
 	local c = f
-	local l = nil
 	local ln
 	local n
-	while c and c ~= UIParent do
-		if c:IsToplevel() then
+	while c and c ~= UIParent and c ~= WorldFrame and not (c.IsForbidden and c:IsForbidden()) do
+		if c.IsToplevel and c:IsToplevel() then
 			n = c:GetName()
 			if n ~= nil and n ~= "" then
 				return c
@@ -1815,7 +1812,6 @@ function MovAny:GetTopFrameParent(f)
 				return nil
 			end
 		end
-		l = c
 		n = c:GetName()
 		if n ~= nil and n ~= "" then
 			ln = c
@@ -1823,7 +1819,7 @@ function MovAny:GetTopFrameParent(f)
 		c = c:GetParent()
 	end
 	if c == UIParent then
-		return l
+		return ln
 	end
 	return nil
 end
@@ -1851,9 +1847,8 @@ function MovAny:ToggleHide(fn)
 	if f and fn ~= f:GetName() then
 		fn = f:GetName()
 	end
-	self:AttachMover(fn)
 	local opt = self:GetUserData(fn, nil, true)
-	if not f or not opt.hidden then
+	if not opt.hidden then
 		ret = self:HideFrame(fn)
 	else
 		ret = self:ShowFrame(fn)
@@ -1864,8 +1859,20 @@ function MovAny:ToggleHide(fn)
 end
 
 --X: bindings
+local function GetCursorFrame(safe)
+	local frame = GetMouseFocus()
+	while frame and frame ~= UIParent and frame ~= WorldFrame do
+		if frame.IsForbidden and frame:IsForbidden() then return end
+		local name = frame.GetName and frame:GetName()
+		if name and name ~= "" then return frame end
+		if not safe or not frame.GetParent then return end
+		frame = frame:GetParent()
+	end
+end
+
 function MovAny:SafeMoveFrameAtCursor()
-	local obj = GetMouseFocus()
+	local obj = GetCursorFrame(true)
+	if not obj then return end
 	while true and obj do
 		while true and obj do
 			if self:IsMAFrame(obj:GetName()) then
@@ -1924,7 +1931,8 @@ function MovAny:SafeMoveFrameAtCursor()
 end
 
 function MovAny:MoveFrameAtCursor()
-	local obj = GetMouseFocus()
+	local obj = GetCursorFrame()
+	if not obj then return end
 	if self:IsMAFrame(obj:GetName()) then
 		if self:IsMover(obj:GetName()) and obj.tagged then
 			obj = obj.tagged
@@ -1933,7 +1941,7 @@ function MovAny:MoveFrameAtCursor()
 		end
 	end
 	if not self:IsModified(obj:GetName()) and obj.MAParent then
-		self:ToggleMove(type(obj.MAParent== "string") and obj.MAParent or obj.MAParent:GetName())
+		self:ToggleMove(type(obj.MAParent) == "string" and obj.MAParent or obj.MAParent:GetName())
 	else
 		local transName = self:Translate(obj:GetName(), true, true)
 		if transName ~= obj:GetName() then
@@ -1947,7 +1955,8 @@ function MovAny:MoveFrameAtCursor()
 end
 
 function MovAny:SafeHideFrameAtCursor()
-	local obj = GetMouseFocus()
+	local obj = GetCursorFrame(true)
+	if not obj then return end
 
 	while true do
 		if self:IsMAFrame(obj:GetName()) then
@@ -1955,6 +1964,7 @@ function MovAny:SafeHideFrameAtCursor()
 				obj = obj.tagged
 			elseif not self:IsValidObject(obj, true) then
 				obj = obj:GetParent()
+				if not obj or obj == UIParent or obj == WorldFrame then return end
 			end
 		end
 		local transName = self:Translate(obj:GetName(), 1)
@@ -1985,7 +1995,8 @@ function MovAny:SafeHideFrameAtCursor()
 end
 
 function MovAny:HideFrameAtCursor()
-	local obj = GetMouseFocus()
+	local obj = GetCursorFrame()
+	if not obj then return end
 	if self:IsMAFrame(obj:GetName()) then
 		if self:IsMover(obj:GetName()) and obj.tagged then
 			obj = obj.tagged
@@ -1994,7 +2005,7 @@ function MovAny:HideFrameAtCursor()
 		end
 	end
 	if not self:IsModified(obj:GetName()) and obj.MAParent then
-		self:ToggleHide(type(obj.MAParent== "string") and obj.MAParent or obj.MAParent:GetName())
+		self:ToggleHide(type(obj.MAParent) == "string" and obj.MAParent or obj.MAParent:GetName())
 	else
 		local transName = self:Translate(obj:GetName(), true, true)
 		if transName ~= obj:GetName() then
@@ -2008,7 +2019,8 @@ function MovAny:HideFrameAtCursor()
 end
 
 function MovAny:SafeResetFrameAtCursor()
-	local obj = GetMouseFocus()
+	local obj = GetCursorFrame(true)
+	if not obj then return end
 	local fn = obj:GetName()
 
 	while true do
@@ -2023,13 +2035,14 @@ function MovAny:SafeResetFrameAtCursor()
 				break
 			elseif not self:IsValidObject(obj, true) then
 				obj = obj:GetParent()
+				if not obj or obj == UIParent or obj == WorldFrame then return end
 			end
 			fn = obj:GetName()
 		end
 
 		local transName = self:Translate(fn, 1)
-		if transName ~= fn and self.userData[fn] then
-			self:ResetFrameConfirm(fn)
+		if transName ~= fn and self.userData[transName] then
+			self:ResetFrameConfirm(transName)
 			break
 		end
 		local objTest = self:GetDefaultFrameParent(obj)
@@ -2051,7 +2064,8 @@ function MovAny:SafeResetFrameAtCursor()
 end
 
 function MovAny:ResetFrameAtCursor()
-	local obj = GetMouseFocus()
+	local obj = GetCursorFrame()
+	if not obj then return end
 	if self:IsMAFrame(obj:GetName()) then
 		if self:IsMover(obj:GetName()) and obj.tagged then
 			obj = obj.tagged
@@ -2067,14 +2081,9 @@ function MovAny:ResetFrameAtCursor()
 
 	local fn
 	if not self:IsModified(obj:GetName()) and obj.MAParent then
-		fn = type(obj.MAParent == "string") and obj.MAParent or obj.MAParent:GetName()
+		fn = type(obj.MAParent) == "string" and obj.MAParent or obj.MAParent:GetName()
 	else
 		fn = self:Translate(obj:GetName(), true, true)
-		if transName ~= obj:GetName() then
-			fn = transName
-		elseif obj and obj ~= WorldFrame and obj ~= UIParent and obj:GetName() then
-			fn = obj:GetName()
-		end
 	end
 
 	if fn and self.userData[fn] then
@@ -2083,7 +2092,8 @@ function MovAny:ResetFrameAtCursor()
 end
 
 function MovAny:SafeMAFEFrameAtCursor()
-	local obj = GetMouseFocus()
+	local obj = GetCursorFrame(true)
+	if not obj then return end
 	while true and obj do
 		while true and obj do
 			if self:IsMAFrame(obj:GetName()) then
@@ -2141,7 +2151,8 @@ function MovAny:SafeMAFEFrameAtCursor()
 end
 
 function MovAny:MAFEFrameAtCursor()
-	local obj = GetMouseFocus()
+	local obj = GetCursorFrame()
+	if not obj then return end
 	if self:IsMAFrame(obj:GetName()) then
 		if self:IsMover(obj:GetName()) and obj.tagged then
 			obj = obj.tagged
@@ -2150,7 +2161,7 @@ function MovAny:MAFEFrameAtCursor()
 		end
 	end
 	if not self:IsModified(obj:GetName()) and obj.MAParent then
-		self:FrameEditor(type(obj.MAParent== "string") and obj.MAParent or obj.MAParent:GetName())
+		self:FrameEditor(type(obj.MAParent) == "string" and obj.MAParent or obj.MAParent:GetName())
 	else
 		local transName = self:Translate(obj:GetName(), true, true)
 		if transName ~= obj:GetName() then
@@ -2182,6 +2193,7 @@ function MovAny:IsContainer(fn)
 end
 
 function MovAny:Translate(f, secondary, nofirst)
+	if self.lFrameNameRewrites[f] then return self.lFrameNameRewrites[f] end
 	if not nofirst and self.lTranslate[f] then
 		return self.lTranslate[f]
 	end
@@ -2332,6 +2344,7 @@ function MovAny:AttachMoverToFrame(mover, f)
 end
 
 function MovAny:DetachMover(mover)
+	if self:ErrorNotInCombat(mover.tagged, true) then return end
 	mover.detaching = true
 	local f = mover.tagged
 	if mover.tagged and not mover.attaching and not f.MAHidden then
@@ -2359,9 +2372,7 @@ function MovAny:DetachMover(mover)
 	mover.MAStartScale = nil
 	mover.dontUpdate = nil
 
-	if mover.tagged then
-		mover.tagged.MAMover = nil
-	end
+	if f then f.MAMover = nil end
 
 	for i, m in ipairs(self.movers) do
 		if m == mover then
@@ -2404,6 +2415,20 @@ function MovAny:ResetFrameConfirm(fn)
 	end
 end
 
+function MovAny:ResetEditedFrame(fn, f, opt)
+	if not f or not opt or opt.disabled or (f.IsForbidden and f:IsForbidden()) then return end
+	local e = API:GetElement(fn)
+	if not e then return end
+	if opt.orgAlpha ~= nil then self.Alpha:Reset(e, f, true, opt) end
+	if opt.orgBackdropAlpha ~= nil then self.Backdrop:Reset(e, f, true) end
+	if opt.orgFrameStrata or opt.orgClampToScreen ~= nil or opt.orgEnableMouse ~= nil or opt.orgMovable ~= nil then
+		self.Misc:Reset(e, f, true, opt)
+	end
+	if opt.UIPanelWindows or (opt.pos and opt.orgPos) then self.Position:Reset(e, f, true, opt) end
+	if opt.orgScale or opt.orgWidth or opt.orgHeight then self.Scale:Reset(e, f, true, opt) end
+	self.Layers:Reset(e, f, true, opt)
+end
+
 function MovAny:ResetFrame(f, dontUpdate, readOnly)
 	if not f then
 		return
@@ -2419,7 +2444,7 @@ function MovAny:ResetFrame(f, dontUpdate, readOnly)
 		return
 	end
 
-	if self:ErrorNotInCombat(f) or (InCombatLockdown() and f.UMFP) then
+	if self:ErrorNotInCombat(f) or (InCombatLockdown() and f and f.UMFP) then
 		return
 	end
 
@@ -2443,12 +2468,15 @@ function MovAny:ResetFrame(f, dontUpdate, readOnly)
 		return
 	end
 	local e = API:GetElement(fn)
+	if not e then return end
 	local opt = e.userData or self:GetUserData(fn)
 	if opt == nil then
 		opt = {}
 	end
 	if f.MAHooked then
 		e:Reset(f, readOnly, opt)
+	else
+		self:ResetEditedFrame(fn, f, opt)
 	end
 
 	if UIPanelWindows[fn] and (not self:IsProtected(f) or not InCombatLockdown()) then
@@ -2465,11 +2493,6 @@ function MovAny:ResetFrame(f, dontUpdate, readOnly)
 	end
 
 	if not dontUpdate then
-		if f:GetObjectType() ~= "Texture" and f:GetObjectType() ~= "FontString" then
-			f:SetMovable(true)
-			f:SetUserPlaced(false)
-			f:SetMovable(false)
-		end
 		self:UpdateGUIIfShown(true)
 	end
 end
@@ -2518,9 +2541,7 @@ function MovAny:OnResetCheck(button)
 end
 
 function MovAny:HideFrame(f, readOnly)
-	if not self:IsModified(f) then
-		return
-	end
+	if not f then return end
 	local fn
 	if type(f) == "string" then
 		fn = f
@@ -2540,30 +2561,6 @@ function MovAny:HideFrame(f, readOnly)
 		fn = f:GetName()
 	end
 	API:AddElementIfNew(fn)
-	if fn == "CompactRaidFrameManager" and not EditModeManagerFrame then
-		f:UnregisterAllEvents()
-		CompactRaidFrameContainer:SetParent(UIParent)
-	elseif fn == "Boss1TargetFrame" or fn == "Boss2TargetFrame" or fn == "Boss3TargetFrame" or fn == "Boss4TargetFrame" then
-		f:UnregisterAllEvents()
-		f:Hide()
-		f.oldShow = f.Show
-		f.Show = function()
-			-- empty
-		end
-	elseif fn == "MicroButtonsMover" or fn == "MicroButtonsSplitMover" or fn == "MicroButtonsVerticalMover" or fn == "AchievementMicroButton" then
-		AchievementMicroButton.IsShown = function(self)
-			local opt = MovAny:GetUserData(fn)
-			if opt and opt.hidden then
-				return true
-			else
-				if self:IsShown() then
-					return true
-				else
-					return false
-				end
-			end
-		end
-	end
 	local e = API:GetElement(fn)
 	local mover = self:GetMoverByFrame(f)
 	if mover then
@@ -2587,12 +2584,6 @@ function MovAny:HideFrame(f, readOnly)
 
 	f.MAWasShown = f:IsShown()
 
-	if f.GetAttribute then
-		opt.unit = f:GetAttribute("unit")
-		if opt.unit then
-			f:SetAttribute("unit", nil)
-		end
-	end
 
 	if e and e.hideList then
 		for hIndex, hideEntry in pairs(e.hideList) do
@@ -2650,30 +2641,10 @@ function MovAny:ShowFrame(f, readOnly, dontHook)
 		fn = f:GetName()
 	end
 	API:AddElementIfNew(fn)
-	if fn == "CompactRaidFrameManager" and not EditModeManagerFrame then
-		f:RegisterEvent("DISPLAY_SIZE_CHANGED")
-		f:RegisterEvent("UI_SCALE_CHANGED")
-		f:RegisterEvent("PARTY_MEMBERS_CHANGED")
-		f:RegisterEvent("RAID_ROSTER_UPDATE")
-		f:RegisterEvent("UNIT_FLAGS")
-		f:RegisterEvent("PLAYER_FLAGS_CHANGED")
-		f:RegisterEvent("PLAYER_ENTERING_WORLD")
-		f:RegisterEvent("PARTY_LEADER_CHANGED")
-		f:RegisterEvent("RAID_TARGET_UPDATE")
-		f:RegisterEvent("PLAYER_TARGET_CHANGED")
-		CompactRaidFrameContainer:ClearAllPoints()
-		CompactRaidFrameContainer:SetParent(f)
-		MovAny:UnlockPoint(CompactRaidFrameContainer)
-		CompactRaidFrameContainer:SetPoint("TOPLEFT", CompactRaidFrameManagerContainerResizeFrame, "TOPLEFT", 4, - 7)
-	elseif fn == "Boss1TargetFrame" or fn == "Boss2TargetFrame" or fn == "Boss3TargetFrame" or fn == "Boss4TargetFrame" then
-		f.Show = f.oldShow
-		f.oldShow = nil
-	end
 	local e = API:GetElement(fn)
 	local opt = self:GetUserData(fn, nil, true)
 	if not readOnly and opt then
 		opt.hidden = nil
-		opt.unit = nil
 	end
 	if not f then
 		self:VerifyFrameData(fn)
@@ -2681,9 +2652,6 @@ function MovAny:ShowFrame(f, readOnly, dontHook)
 	end
 	if not self:IsValidObject(f) or (not dontHook and not self:HookFrame(e, f)) or self:ErrorNotInCombat(f) then
 		return
-	end
-	if opt ~= nil and opt.unit and f.SetAttribute then
-		f:SetAttribute("unit", opt.unit)
 	end
 	if e and e.hideList then
 		for hIndex, hideEntry in pairs(e.hideList) do
@@ -2752,26 +2720,26 @@ function MovAny:OnCheckToggleModifiedFramesOnly(button)
 end
 
 function MovAny:GroupMove(sender, groups, x, y)
-	local f, e, mover
-	for g in pairs(groups) do
-		for fn, opt in pairs(self.userData) do
-			if fn ~= sender.name and type(opt.groups) == "table" and opt.groups[g] and type(opt.pos) == "table" then
-				f = _G[fn]
-				if f then
-					mover = self:GetMoverByFrame(f)
-					if mover then
-						mover.attaching = true
-						self:DetachMover(mover)
+	for fn, opt in pairs(self.userData) do
+		if fn ~= sender.name and type(opt.groups) == "table" and type(opt.pos) == "table" and not opt.disabled then
+			for g in pairs(groups) do
+				if opt.groups[g] then
+					local f = _G[fn]
+					local scale = opt.scale or (f and f.GetScale and f:GetScale()) or 1
+					opt.pos[4] = opt.pos[4] + x / scale
+					opt.pos[5] = opt.pos[5] + y / scale
+					if not f or self:ErrorNotInCombat(f, true) then
+						self:QueueFrame(fn)
+					else
+						local mover = self:GetMoverByFrame(f)
+						if mover then
+							mover.dontUpdate = true
+							self:DetachMover(mover)
+						end
+						self.Position:Apply(API:GetElement(fn), f, opt)
+						if mover then self:AttachMover(fn) end
 					end
-					e = API:GetElement(fn)
-					if e and e:IsModified("pos") then
-						opt.pos[4] = opt.pos[4] + (x / f:GetScale())
-						opt.pos[5] = opt.pos[5] + (y / f:GetScale())
-						self.Position:Apply(e, f)
-					end
-					if mover then
-						self:AttachMover(fn)
-					end
+					break
 				end
 			end
 		end
@@ -2780,17 +2748,20 @@ end
 
 function MovAny:GroupScale(sender, groups, scaleMod, scale, dir)
 	local f, e, mover
+	local handled = {}
 	for g in pairs(groups) do
 		for fn, opt in pairs(self.userData) do
-			if fn ~= sender.name and type(opt.groups) == "table" and opt.groups[g] then
+			if fn ~= sender.name and type(opt.groups) == "table" and opt.groups[g] and not handled[fn] and not opt.disabled then
+				handled[fn] = true
 				f = _G[fn]
-				if f then
+				mover = nil
+				if f and not self:ErrorNotInCombat(f, true) then
 					mover = self:GetMoverByFrame(f)
 					if mover then
 						self:DetachMover(mover)
 					end
 				end
-				e = API:GetElement(fn)
+				e = API:AddElementIfNew(fn)
 
 				local orgScale = opt.scale or (f and f:GetScale() or 1)
 
@@ -2799,7 +2770,7 @@ function MovAny:GroupScale(sender, groups, scaleMod, scale, dir)
 						opt.pos[4] = opt.pos[4] * orgScale
 						opt.pos[5] = opt.pos[5] * orgScale
 					end
-					opt.scale = orgScale + scaleMod
+					opt.scale = math.max(0.01, orgScale + scaleMod)
 					if opt.pos then
 						opt.pos[4] = opt.pos[4] / opt.scale
 						opt.pos[5] = opt.pos[5] / opt.scale
@@ -2832,7 +2803,9 @@ function MovAny:GroupScale(sender, groups, scaleMod, scale, dir)
 				end
 
 
-				if f then
+				if not f or self:ErrorNotInCombat(f, true) then
+					self:QueueFrame(fn)
+				else
 					self.Scale:Apply(e, f)
 					if opt.pos then
 						self.Position:Apply(e, f)
@@ -2846,34 +2819,29 @@ function MovAny:GroupScale(sender, groups, scaleMod, scale, dir)
 	end
 end
 
-function MovAny:GroupAlpha(sender, groups, alphaMod, alpha)
-	local f, e, fAlpha, mover
-	for g in pairs(groups) do
-		for fn, opt in pairs(self.userData) do
-			if fn ~= sender.name and type(opt.groups) == "table" and opt.groups[g] then
-				f = _G[fn]
-
-				if f then
-					mover = self:GetMoverByFrame(f)
-					if mover then
-						self:DetachMover(mover)
+function MovAny:GroupAlpha(sender, groups, alphaMod, alpha, backdrop)
+	local key = backdrop and "backdropAlpha" or "alpha"
+	local module = backdrop and self.Backdrop or self.Alpha
+	for fn, opt in pairs(self.userData) do
+		if fn ~= sender.name and type(opt.groups) == "table" and not opt.disabled then
+			for group in pairs(groups) do
+				if opt.groups[group] then
+					local f, e = _G[fn], API:GetElement(fn)
+					local old = opt[key]
+					if not old and f then
+						if backdrop and f.GetBackdropColor then
+							old = select(4, f:GetBackdropColor())
+						elseif not backdrop and f.GetAlpha then
+							old = f:GetAlpha()
+						end
 					end
-				end
-				e = API:GetElement(fn)
-				if not opt.alpha then
-					fAlpha = (f and (f.GetAlpha and f:GetAlpha() or 1) + alphaMod) or alpha
-				else
-					fAlpha = opt.alpha + alphaMod
-				end
-				if fAlpha < 0 then
-					fAlpha = 0
-				elseif fAlpha > 1 then
-					fAlpha = 1
-				end
-				opt.alpha = fAlpha
-				self.Alpha:Apply(e, f)
-				if mover then
-					self:AttachMover(fn)
+					opt[key] = math.max(0, math.min(1, old and old + alphaMod or alpha))
+					if not f or not e or self:ErrorNotInCombat(f, true) then
+						self:QueueFrame(fn)
+					else
+						module:Apply(e, f, opt)
+					end
+					break
 				end
 			end
 		end
@@ -2881,54 +2849,25 @@ function MovAny:GroupAlpha(sender, groups, alphaMod, alpha)
 end
 
 function MovAny:GroupBackdropAlpha(sender, groups, alphaMod, alpha)
-	local f, e, fAlpha, mover
-	for g in pairs(groups) do
-		for fn, opt in pairs(self.userData) do
-			if fn ~= sender.name and type(opt.groups) == "table" and opt.groups[g] then
-				f = _G[fn]
-
-				if f then
-					mover = self:GetMoverByFrame(f)
-					if mover then
-						self:DetachMover(mover)
-					end
-				end
-				e = API:GetElement(fn)
-				if not opt.backdropAlpha then
-					local _
-					_, _, _, fAlpha = f:GetBackdropColor()
-					fAlpha = fAlpha or alpha
-				else
-					fAlpha = opt.backdropAlpha + alphaMod
-				end
-				if fAlpha < 0 then
-					fAlpha = 0
-				elseif fAlpha > 1 then
-					fAlpha = 1
-				end
-				opt.backdropAlpha = fAlpha
-				self.Alpha:Apply(e, f)
-				if mover then
-					self:AttachMover(fn)
-				end
-			end
-		end
-	end
+	self:GroupAlpha(sender, groups, alphaMod, alpha, true)
 end
 
-function MovAny:GroupLayers(sender, groups, layer, opt)
-	local f, e
-	for g in pairs(groups) do
-		for fn, fOpt in pairs(self.userData) do
-			if fn ~= sender.name and fOpt.groups and fOpt.groups[g] then
-				f = _G[fn]
-				if f then
-					e = API:GetElement(fn)
-					self.Layers:Reset(e, f, true, fOpt)
-				end
-				fOpt[layer] = opt[layer]
-				if f then
-					self.Layers:Apply(e, f, fOpt)
+function MovAny:SetFrameLayer(fn, layer, value)
+	local f, e, opt = _G[fn], API:GetElement(fn), self:GetUserData(fn)
+	if not e or not opt then return end
+	if f and self:ErrorNotInCombat(f, true) and self:DeferChange("SetFrameLayer", fn, layer, value) then return end
+	if f and not opt.disabled then self.Layers:Reset(e, f, true, opt) end
+	opt[layer] = value
+	if f and not opt.disabled then self.Layers:Apply(e, f, opt) end
+end
+
+function MovAny:GroupLayers(sender, groups, layer, value)
+	for fn, opt in pairs(self.userData) do
+		if fn ~= sender.name and type(opt.groups) == "table" and not opt.disabled then
+			for group in pairs(groups) do
+				if opt.groups[group] then
+					self:SetFrameLayer(fn, layer, value)
+					break
 				end
 			end
 		end
@@ -2936,7 +2875,7 @@ function MovAny:GroupLayers(sender, groups, layer, opt)
 end
 
 function MovAny:MoverUpdatePosition(mover)
-	if mover.attaching then
+	if mover.attaching or self:ErrorNotInCombat(mover.tagged, true) then
 		return
 	end
 
@@ -2984,7 +2923,7 @@ function MovAny:MoverUpdatePosition(mover)
 end
 
 function MovAny:MoverOnSizeChanged(mover)
-	if mover.attaching or mover.detaching then
+	if mover.attaching or mover.detaching or self:ErrorNotInCombat(mover.tagged, true) then
 		return
 	end
 	if mover.tagged then
@@ -3088,7 +3027,7 @@ function MovAny:MoverOnSizeChanged(mover)
 end
 
 function MovAny:MoverOnMouseWheel(mover, arg1)
-	if not mover.tagged or mover.MAE.noAlpha then
+	if not mover.tagged or mover.MAE.noAlpha or self:ErrorNotInCombat(mover.tagged, true) or (IsAltKeyDown() and not mover.tagged.GetBackdropColor) then
 		return
 	end
 	local alpha
@@ -3137,8 +3076,9 @@ function MovAny:MoverOnMouseWheel(mover, arg1)
 		end
 		opt.backdropAlpha = alpha
 		if opt.backdropAlpha == opt.orgBackdropAlpha then
-			opt.backdropAlpha = nil
-			opt.orgBackdropAlpha = nil
+			self.Backdrop:Reset(mover.MAE, mover.tagged)
+		else
+			self.Backdrop:Apply(mover.MAE, mover.tagged)
 		end
 	else
 		if not mover.skipGroups and opt.groups and not IsShiftKeyDown() then
@@ -3146,11 +3086,11 @@ function MovAny:MoverOnMouseWheel(mover, arg1)
 		end
 		opt.alpha = alpha
 		if opt.alpha == opt.orgAlpha then
-			opt.alpha = nil
-			opt.orgAlpha = nil
+			self.Alpha:Reset(mover.MAE, mover.tagged, false, opt)
+		else
+			self.Alpha:Apply(mover.MAE, mover.tagged, opt)
 		end
 	end
-	self.Alpha:Apply(mover.tagged.MAE, mover.tagged)
 
 	local label = _G[ mover:GetName().."BackdropInfoLabel"]
 	label:Show()
@@ -3163,6 +3103,7 @@ function MovAny:MoverOnMouseWheel(mover, arg1)
 end
 
 function MovAny:CompleteReset()
+	if self:DeferChange("CompleteReset") then return end
 	for i, v in pairs(self.userData) do
 		self:ResetFrame(v.name, true, true)
 	end
@@ -3741,7 +3682,7 @@ function MovAny:NudgerFrameRefresh()
 end
 
 function MovAny:NudgerOnUpdate()
-	local obj = GetMouseFocus()
+	local obj = GetCursorFrame(true)
 	local text = ""
 	local text2 = ""
 	local label = MANudgerMouseOver
@@ -3828,7 +3769,7 @@ function MovAny:Nudge(dir, button)
 	local x, y, offsetX, offsetY, parent, mover, offsetAmount
 	mover = self.currentMover
 
-	if not mover:IsShown() then
+	if not mover or not mover:IsShown() or self:ErrorNotInCombat(mover.tagged, true) then
 		return
 	end
 
@@ -4022,6 +3963,7 @@ function MovAny:GetContainerFrame(id)
 end
 
 function MovAny:GetBagInContainerFrame(f)
+	if not f or f == ContainerFrameCombinedBags or f == ContainerFrameCombinedBank then return end
 	return self:GetBag(f:GetID())
 end
 
@@ -4033,28 +3975,63 @@ function MovAny:SetBag(id, bag)
 	self.bagFrames[id] = bag
 end
 
-function MovAny:GrabContainerFrame(container, movableBag)
-	if movableBag and MovAny:IsModified(movableBag) then
-		movableBag:Show()
-
-		MovAny:UnlockScale(container)
-		container:SetScale(MAGetScale(movableBag))
-		MovAny:LockScale(container)
-
-		MovAny:UnlockPoint(container)
-		container:ClearAllPoints()
-
-		container:SetPoint("CENTER", movableBag, "CENTER", 0, 0)
-		MovAny:LockPoint(container)
-
-		movableBag.attachedChildren = {}
-		tinsert(movableBag.attachedChildren, container)
-
-		container:SetAlpha(movableBag:GetAlpha())
+function MovAny:ReleaseContainerFrame(container)
+	local previous = container.MABagOwner
+	if previous then
+		previous.attachedChildren = nil
+		container.MABagOwner = nil
+		container.MAParent = nil
+		container:SetAlpha(container.MABagAlpha or 1)
+		container.MABagAlpha = nil
 	end
+	self:UnlockScale(container)
+	self:UnlockPoint(container)
+end
+
+function MovAny:GrabContainerFrame(container, bag, initial)
+	if not container or self:IsProtected(container) and InCombatLockdown() then return end
+	local opt = bag and (initial or bag.MAHooked) and self:GetUserData(bag:GetName())
+	if MADB.noBags or not opt or opt.disabled or not self:IsModified(bag, nil, opt) then
+		if container.MABagOwner then self:ReleaseContainerFrame(container) end
+		return
+	end
+	if container.MABagOwner ~= bag then
+		if container.MABagOwner then self:ReleaseContainerFrame(container) end
+		container.MABagAlpha = container:GetAlpha()
+		container.MABagOwner = bag
+		container.MAParent = bag
+		bag.attachedChildren = {container}
+		if not container.MABagHook then
+			container.MABagHook = true
+			container:HookScript("OnHide", function(frame)
+				if frame.MABagOwner then MovAny:ReleaseContainerFrame(frame) end
+			end)
+		end
+	end
+	bag:Show()
+	if opt.scale then
+		self:Rescale(container, MAGetScale(bag))
+	end
+	if opt.pos or self:GetMoverByFrame(bag) then
+		self:UnlockPoint(container)
+		container:ClearAllPoints()
+		container:SetPoint("CENTER", bag, "CENTER", 0, 0)
+		self:LockPoint(container)
+	end
+	if opt.alpha then container:SetAlpha(bag:GetAlpha()) end
+end
+
+local function rememberAnchors(f)
+	if f.MAOrgPoint then return end
+	local points = {}
+	for i = 1, f:GetNumPoints() do
+		points[i] = {f:GetPoint(i)}
+	end
+	f.MAOrgPoint = points
 end
 
 function MovAny:UnanchorRelatives(e, f, opt)
+	if f.IsForbidden and f:IsForbidden() then return end
 	if f.GetName and f:GetName() ~= nil and e.noUnanchorRelatives then
 		return
 	end
@@ -4062,7 +4039,7 @@ function MovAny:UnanchorRelatives(e, f, opt)
 		return
 	end
 	local p = f:GetParent()
-	if not p then
+	if not p or (p.IsForbidden and p:IsForbidden()) then
 		return
 	end
 
@@ -4105,18 +4082,17 @@ function MovAny:UnanchorRelatives(e, f, opt)
 		relatives[v] = nil
 	end
 
-	local fRel = (select(2, opt.orgPos))
-	if fRel == nil then
-		fRel = (select(2, f:GetPoint(1)))
-	end
+	local point = self.Position:GetFirstOrgPoint(opt)
+	local fRel = point and point[2] or select(2, f:GetPoint(1))
+	if type(fRel) == "string" then fRel = _G[fRel] end
+	if not fRel or (fRel.IsForbidden and fRel:IsForbidden()) then fRel = UIParent end
 	local size = tlen(relatives)
 	if size > 0 then
-		local unanchored = {}
-		local x, y, i
+		local unanchored = f.MAUnanchoredRelatives or {}
 		for i, v in pairs(relatives) do
 			if v:GetName() ~= nil and not self:IsContainer(v:GetName()) and not string.match(v:GetName(), "BagFrame[1-9][0-9]*") and not self.NoUnanchoring[v:GetName()] and not v.MAPoint and not self:IsEditModeFrame(v) then
 				-- alternatively use not self:GetFrameOptions(v:GetName()) instead of v.MAPoint
-				if v:GetRight() ~= nil and v:GetTop() ~= nil then
+				if v ~= fRel and v:GetRight() ~= nil and v:GetTop() ~= nil then
 
 					local p = {v:GetPoint(1)}
 					p[2] = fRel
@@ -4124,7 +4100,7 @@ function MovAny:UnanchorRelatives(e, f, opt)
 					if MovAny:IsProtected(v) and InCombatLockdown() then
 						MovAny:AddPendingPoint(v, p)
 					else
-						v.MAOrgPoint = {v:GetPoint(1)}
+						rememberAnchors(v)
 						MovAny:UnlockPoint(v)
 						v:ClearAllPoints()
 						v:SetPoint(unpack(p))
@@ -4134,14 +4110,14 @@ function MovAny:UnanchorRelatives(e, f, opt)
 				end
 			end
 		end
-		if i ~= nil then
+		if next(unanchored) then
 			f.MAUnanchoredRelatives = unanchored
 		end
 	end
 end
 
 function MovAny:_AddDependents(l, f)
-	if (MovAny:IsProtected(f) and InCombatLockdown()) or not f.GetPoint then
+	if (f.IsForbidden and f:IsForbidden()) or not f.GetPoint or (InCombatLockdown() and self:IsProtected(f)) then
 		return
 	end
 	local _, relativeTo = f:GetPoint(1)
@@ -4150,52 +4126,40 @@ function MovAny:_AddDependents(l, f)
 	end
 end
 
-function MovAny:_AddNamedChildren(l, f)
-	if f.GetChildren then
-		local children = {f:GetChildren()}
-		if children ~= nil then
-			for i, v in pairs(children) do
-				self:_AddNamedChildren(l, v)
-				if v.GetName then
-					local n = v:GetName()
-					if n then
-						l[v] = v
-					end
-				end
+function MovAny:_AddNamedChildren(l, f, visited)
+	visited = visited or {}
+	if visited[f] or (f.IsForbidden and f:IsForbidden()) then return end
+	visited[f] = true
+	local function collect(children)
+		for _, v in pairs(children) do
+			if type(v) == "table" and not visited[v] and not (v.IsForbidden and v:IsForbidden()) then
+				if v.GetName and v:GetName() then l[v] = v end
+				self:_AddNamedChildren(l, v, visited)
 			end
 		end
 	end
-	if f.attachedChildren then
-		local children = f.attachedChildren
-		if children ~= nil then
-			for i, v in pairs(children) do
-				self:_AddNamedChildren(l, v)
-				if v.GetName then
-					local n = v:GetName()
-					if n then
-						l[v] = v
-					end
-				end
+	if f.GetChildren then collect({f:GetChildren()}) end
+	if f.attachedChildren then collect(f.attachedChildren) end
+end
+
+function MovAny:RestoreRelatives(f)
+	if not f or (f.IsForbidden and f:IsForbidden()) or not f.MAUnanchoredRelatives then return end
+	for _, r in pairs(f.MAUnanchoredRelatives) do
+		if not (r.IsForbidden and r:IsForbidden()) and not self:IsModified(r) then
+			self:UnlockPoint(r)
+			if r.MAOrgPoint then
+				r:ClearAllPoints()
+				for _, point in ipairs(r.MAOrgPoint) do r:SetPoint(unpack(point)) end
+				r.MAOrgPoint = nil
 			end
 		end
 	end
+	f.MAUnanchoredRelatives = nil
 end
 
 function MovAny:ReanchorRelatives()
 	for i, v in pairs(self.userData) do
-		local f = _G[v.name]
-		if f and f.MAUnanchoredRelatives then
-			for k, r in pairs(f.MAUnanchoredRelatives) do
-				if not MovAny:IsModified(r) then
-					MovAny:UnlockPoint(r)
-					if r.MAOrgPoint then
-						r:SetPoint(unpack(r.MAOrgPoint))
-						r.MAOrgPoint = nil
-					end
-				end
-			end
-			f.MAUnanchoredRelatives = nil
-		end
+		self:RestoreRelatives(_G[v.name or i])
 	end
 end
 
@@ -4205,9 +4169,8 @@ function MovAny:AddPendingPoint(f, p)
 			if MovAny:IsProtected(f) and InCombatLockdown() then
 				return true
 			end
-			if not f.MAOrgPoint then
-				f.MAOrgPoint = {f:GetPoint(1)}
-			end
+			if f.IsForbidden and f:IsForbidden() then return end
+			rememberAnchors(f)
 			MovAny:UnlockPoint(f)
 			f:ClearAllPoints()
 			--MovAny:SetPoint(f, p)
@@ -4227,7 +4190,7 @@ function MovAny:GetSerializedPoint(f, num)
 	num = num or 1
 	local point, rel, relPoint, x, y = f:GetPoint(num)
 	if point then
-		if rel and rel.GetName and rel:GetName() ~= "" then
+		if rel and rel.GetName and rel:GetName() and rel:GetName() ~= "" then
 			rel = rel:GetName()
 		else
 			rel = "UIParent"
@@ -4370,76 +4333,13 @@ function MovAny:GetRelativePoint(o, f, lockRel)
 	return {point, rel:GetName(), relPoint, rX, rY}
 end
 
--- modfied version of blizzards updateContainerFrameAnchors
-function MovAny:hUpdateContainerFrameAnchors()
-	if MADB.noBags then
-		return
-	end
-	local frame, xOffset, yOffset, screenHeight, freeScreenHeight, leftMostPoint, column
-	local screenWidth = GetScreenWidth()
-	local containerScale = 1
-	local leftLimit = 0
-
-	while (containerScale > CONTAINER_SCALE) do
-		screenHeight = GetScreenHeight() / containerScale
-		-- Adjust the start anchor for bags depending on the multibars
-		xOffset = CONTAINER_OFFSET_X / containerScale
-		yOffset = CONTAINER_OFFSET_Y / containerScale
-		-- freeScreenHeight determines when to start a new column of bags
-		freeScreenHeight = screenHeight - yOffset
-		leftMostPoint = screenWidth - xOffset
-		column = 1
-		local frameHeight
-		for index, frameName in ipairs(ContainerFrame1.bags) do
-			frameHeight = _G[frameName]:GetHeight()
-			if freeScreenHeight < frameHeight then
-				-- Start a new column
-				column = column + 1
-				leftMostPoint = screenWidth - (column * CONTAINER_WIDTH * containerScale) - xOffset
-				freeScreenHeight = screenHeight - yOffset
-			end
-			freeScreenHeight = freeScreenHeight - frameHeight - VISIBLE_CONTAINER_SPACING
-		end
-		if leftMostPoint < leftLimit then
-			containerScale = containerScale - 0.01
+function MovAny.hUpdateContainerFrameAnchors()
+	if MADB.noBags or not ContainerFrameSettingsManager then return end
+	for _, frame in ipairs(ContainerFrameSettingsManager:GetBagsShown()) do
+		if frame == ContainerFrameCombinedBags or frame == ContainerFrameCombinedBank then
+			MovAny:QueueFrame(frame:GetName())
 		else
-			break
-		end
-	end
-
-	if containerScale < CONTAINER_SCALE then
-		containerScale = CONTAINER_SCALE
-	end
-
-	screenHeight = GetScreenHeight() / containerScale
-	-- Adjust the start anchor for bags depending on the multibars
-	xOffset = CONTAINER_OFFSET_X / containerScale
-	yOffset = CONTAINER_OFFSET_Y / containerScale
-	-- freeScreenHeight determines when to start a new column of bags
-	freeScreenHeight = screenHeight - yOffset
-	column = 0
-
-	local bag = nil
-	local lastFrame = nil
-	for index, frameName in ipairs(ContainerFrame1.bags) do
-		frame = _G[frameName]
-		bag = MovAny:GetBagInContainerFrame(frame)
-		if not bag or (bag and not MovAny:IsModified(bag, "pos") and not MovAny:GetMoverByFrame(bag)) then
-			MovAny:UnlockPoint(frame)
-			MovAny:UnlockScale(frame)
-			frame:ClearAllPoints()
-			frame:SetScale(containerScale)
-			if lastFrame == nil then
-				frame:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", GetScreenWidth()-xOffset-CONTAINER_WIDTH, yOffset )
-			elseif freeScreenHeight < frame:GetHeight() then
-				column = column + 1
-				freeScreenHeight = screenHeight - yOffset
-				frame:SetPoint("BOTTOMLEFT", frame:GetParent(), "BOTTOMLEFT", GetScreenWidth()-xOffset-(column * CONTAINER_WIDTH) - CONTAINER_WIDTH, yOffset )
-			else
-				frame:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", select(4, lastFrame:GetPoint(1)), lastFrame:GetTop() + CONTAINER_SPACING)
-			end
-			freeScreenHeight = freeScreenHeight - frame:GetHeight() - VISIBLE_CONTAINER_SPACING
-			lastFrame = frame
+			MovAny:GrabContainerFrame(frame, MovAny:GetBagInContainerFrame(frame))
 		end
 	end
 end
@@ -4492,9 +4392,9 @@ SlashCmdList["MAIMPORT"] = function(msg)
 		return
 	end
 
-	MovAny:CopyProfile(msg, MovAny:GetProfileName())
-	MovAny:UpdateProfile()
-	maPrint(string.format(MOVANY.PROFILE_IMPORTED, msg, MovAny:GetProfileName()))
+	if MovAny:CopyProfile(msg, MovAny:GetProfileName()) then
+		maPrint(string.format(MOVANY.PROFILE_IMPORTED, msg, MovAny:GetProfileName()))
+	end
 end
 
 SLASH_MAEXPORT1 = "/moveexport"
@@ -4504,8 +4404,9 @@ SlashCmdList["MAEXPORT"] = function(msg)
 		return
 	end
 
-	MovAny:CopyProfile(MovAny:GetProfileName(), msg)
-	maPrint(string.format(MOVANY.PROFILE_EXPORTED, MovAny:GetProfileName(), msg))
+	if MovAny:CopyProfile(MovAny:GetProfileName(), msg) then
+		maPrint(string.format(MOVANY.PROFILE_EXPORTED, MovAny:GetProfileName(), msg))
+	end
 end
 
 SLASH_MALIST1 = "/movelist"
@@ -4639,6 +4540,7 @@ function MovAny:ToggleEnableFrame(fn, opt)
 end
 
 function MovAny:EnableFrame(fn)
+	if self:DeferChange("EnableFrame", fn) then return end
 	local f = _G[fn]
 	if not fn then
 		return
@@ -4660,6 +4562,7 @@ function MovAny:EnableFrame(fn)
 end
 
 function MovAny:DisableFrame(fn)
+	if self:DeferChange("DisableFrame", fn) then return end
 	if fn == nil then
 		return
 	end
@@ -4937,7 +4840,7 @@ function necho(...)
 end
 
 function MovAny:DebugFrameAtCursor()
-	local o = GetMouseFocus()
+	local o = GetCursorFrame()
 	if o then
 		if self:IsMAFrame(o:GetName()) then
 			if self:IsMover(o:GetName()) and o.tagged then
@@ -5197,37 +5100,6 @@ function MovAny:OptionCheckboxChecked(button, var)
 	MovAny:UpdateGUIIfShown()
 end
 
-function MovAny:SetOptions()
-	MADB.alwaysShowNudger = MAOptAlwaysShowNudger:GetChecked()
-	MADB.noBags = MAOptNoBags:GetChecked()
-	MADB.noMMMW = MAOptNoMMMW:GetChecked()
-	MADB.playSound = MAOptPlaySound:GetChecked()
-	MADB.tooltips = MAOptShowTooltips:GetChecked()
-	if MAOptCloseGUIOnEscape:GetChecked() then
-		MADB.closeGUIOnEscape = true
-	else
-		MADB.closeGUIOnEscape = false
-	end
-	MADB.squareMM = MAOptsSquareMM:GetChecked()
-	MADB.dontHookCreateFrame = MAOptDontHookCreateFrame:GetChecked()
-	MADB.dontSyncWhenLeavingCombat = MAOptDontSyncWhenLeavingCombat:GetChecked()
-	MADB.dontSearchFrameNames = MAOptDontSearchFrameNames:GetChecked()
-	MADB.disableErrorMessages = MAOptDisableErrorMessages:GetChecked()
-
-	MADB.frameListRows = MAOptRowsSlider:GetValue()
-
-	if MADB.closeGUIOnEscape then
-		tinsert(UISpecialFrames, "MAOptions")
-	else
-		for i, v in pairs(UISpecialFrames) do
-			if v == "MAOptions" then
-				tremove(UISpecialFrames, i)
-				break
-			end
-		end
-	end
-end
-
 function MovAny:SetDefaultOptions()
 	if MADB.squareMM then
 		Minimap:SetMaskTexture("Textures\\MinimapMask")
@@ -5261,7 +5133,6 @@ end
 
 function MovAny_OptionsOnLoad(f)
 	f.name = GetAddOnMetadata("MoveAnything", "Title")
-	f.okay = MovAny.SetOptions
 	f.default = MovAny.SetDefaultOptions
 	InterfaceOptions_AddCategory(f)
 end
@@ -5431,23 +5302,27 @@ function MovAny_OnEvent(self, event, arg1)
 			for i, v in ipairs(MA_tcopy(MovAny.movers)) do
 				if MovAny:IsProtected(v.tagged) then
 					tinsert(MovAny.pendingMovers, v.tagged)
-					MovAny:StopMoving(v.tagged:GetName())
+					if not InCombatLockdown() then MovAny:StopMoving(v.tagged:GetName()) end
 				end
 			end
 		end
 	elseif event == "PLAYER_REGEN_ENABLED" then
-		if #MovAny.pendingMovers > 0 then
-			for i, v in ipairs(MovAny.pendingMovers) do
-				if _G.MAOptionsToggleMovers:GetChecked() then
-					MovAny:AttachMover(v:GetName())
-				else
-					tinsert(MovAny.minimizedMovers, v)
-				end
+		local restore = MovAny.pendingMovers
+		MovAny.pendingMovers = {}
+		for _, f in ipairs(restore) do
+			local mover = MovAny:GetMoverByFrame(f)
+			if mover then
+				mover:StopMovingOrSizing()
+				MovAny:DetachMover(mover)
 			end
-			table.wipe(MovAny.pendingMovers)
 		end
-		if not MADB.dontSyncWhenLeavingCombat then
-			MovAny:SyncFrames()
+		MovAny:ApplyChanges(true)
+		for _, f in ipairs(restore) do
+			if _G.MAOptionsToggleMovers:GetChecked() then
+				MovAny:AttachMover(f:GetName())
+			else
+				tinsert(MovAny.minimizedMovers, f)
+			end
 		end
 	elseif event == "ADDON_LOADED" then
 		if arg1 == "MoveAnything" then
@@ -5459,18 +5334,8 @@ function MovAny_OnEvent(self, event, arg1)
 			MovAny:hBlizzard_TalentUI()
 		end
 		MovAny:SyncFrames()
-	elseif event == "RAID_ROSTER_UPDATE" or event == "PARTY_MEMBERS_CHANGED" then
-		--[[local f = _G["CompactRaidFrameManager"]
-		if f then
-			f.MAParent = "RaidUnitFramesManagerMover"
-		end]]
-		local f = _G["CompactRaidFrameContainer"]
-		if f and MovAny.lVirtualMovers.RaidUnitFramesMover then
-			f.MAParent = "RaidUnitFramesMover"
-		end
-
-		--MovAny.API:SyncElement("RaidUnitFramesManagerMover")
-		MovAny.API:SyncElement("RaidUnitFramesMover")
+	elseif event == "GROUP_ROSTER_UPDATE" then
+		MovAny:QueueGroupFrames()
 	elseif event == "PLAYER_FOCUS_CHANGED" then
 		MovAny.API:SyncElement("FocusFrame")
 	elseif event == "BANKFRAME_OPENED" then
@@ -5479,11 +5344,9 @@ function MovAny_OnEvent(self, event, arg1)
 			e = API:GetElement("BankBagFrame"..i)
 			if e then
 				e.refuseSync = nil
+				if not _G[e.name] then MovAny:CreateVM(e.name) end
+				MovAny:QueueFrame(e.name)
 			end
-		end
-		MovAny:SyncFrames()
-		for i = 1, 7, 1 do
-			MovAny:CreateVM("BankBagFrame"..i)
 		end
 	elseif event == "BANKFRAME_CLOSED" then
 		local e
@@ -5502,22 +5365,10 @@ function MovAny_OnEvent(self, event, arg1)
 		end
 		MovAny:SyncAllFrames()
 	elseif event == "BAG_UPDATE" then
-		local e
-		if arg1 < 6 then
-			e = API:GetElement("BagFrame"..(arg1))
-			if e then
-				e.refuseSync = nil
-				e:Sync()
-			end
-		else
-			for i=1, 5, 1 do
-				e = API:GetElement("BagFrame"..(arg1))
-				if e then
-					e.refuseSync = nil
-					e:Sync()
-				end
-			end
-			MAOptions:UnregisterEvent("BAG_UPDATE")
+		if type(arg1) == "number" and arg1 >= 0 and arg1 < 5 then
+			API:SyncElement("BagFrame"..(arg1 + 1), true)
+		elseif type(arg1) == "number" and arg1 >= 5 and arg1 <= 11 and BankFrame and BankFrame:IsShown() then
+			API:SyncElement("BankBagFrame"..(arg1 - 4), true)
 		end
 	else
 		MovAny:SyncAllFrames()
@@ -5544,7 +5395,8 @@ function MovAny:CreateVM(name)
 	if data.created then
 		return _G[name]
 	end
-	local vm = CreateFrame("Frame", name, UIParent, data.inherits, "MADontHook")
+	if data.protected and (InCombatLockdown() or self:IsEditing()) then return end
+	local vm = CreateFrame("Frame", name, UIParent, data.inherits)
 
 	vm.MAEVM = API:GetElement(name)
 	vm.opt = MovAny:GetUserData(name)
@@ -5607,6 +5459,12 @@ function MovAny:CreateVM(name)
 		end
 		if not self.MADontLock then
 			MovAny:UnlockPoint(child)
+		end
+		MovAny.Alpha:ReleaseChild(self, child)
+		MovAny.Misc:ReleaseChild(self, child)
+		if child.UMFP and not MovAny:IsModified(child) then
+			child.UMFP = nil
+			child.ignoreFramePositionManager = nil
 		end
 		if data.OnMAReleaseChild then
 			data.OnMAReleaseChild(self, index, child)
@@ -5935,106 +5793,196 @@ function MovAny:CreateVM(name)
 	data.created = true
 	return vm
 end
-function MovAny:UnserializeProfile(str)
-	str = string.gsub(str, "^%s+", "")
-	str = string.gsub(str, "%s+$", "")
-	str = string.gsub(str, "[\r\n]", "")
-	local sName
-	for i, v in string.gmatch(str, ",name:\"(.-)\"") do
-		sName = i
-	end
+local importNumbers = {
+	s = {"scale", 0.01, 10},
+	a = {"alpha", 0, 1},
+	ba = {"backdropAlpha", 0, 1},
+	w = {"width", 0, 1000000},
+	h = {"height", 0, 1000000},
+}
+local importFlags = {
+	hi = "hidden", lock = "forcedLock", off = "disabled", cts = "clampToScreen", em = "enableMouse",
+	m = "movable", uae = "unregisterAllEvents", dla = "disableLayerArtwork", dlb = "disableLayerBackground",
+	dlbo = "disableLayerBorder", dlh = "disableLayerHighlight", dlo = "disableLayerOverlay",
+}
 
-	if not sName then
-		maPrint(MOVANY.UNSERIALIZE_PROFILE_NO_NAME)
-		return
+local function importError(message)
+	maPrint(message or MOVANY.UNSERIALIZE_FRAME_INVALID_FORMAT)
+end
+
+local function importName(name, relative)
+	if type(name) ~= "string" or not name:match("^[%w_%.%-\128-\255]+$") then return end
+	if not relative and (MovAny.lDisallowedFrames[name] or MovAny.lDeleteFrameNames[name]) then return end
+	local f = _G[name]
+	if f == nil then return true end
+	if type(f) ~= "table" or type(f.GetName) ~= "function" or type(f.GetObjectType) ~= "function" then return end
+	if f.IsForbidden and f:IsForbidden() then return end
+	if relative then return f.GetPoint ~= nil end
+	return f:GetName() == name and MovAny:IsValidObject(f, true)
+end
+
+local function inList(values, key)
+	for _, entry in ipairs(values) do
+		if entry[2] == key then return true end
 	end
-	local frames = {}
-	local opt
-	str = str..","
-	for i in string.gmatch(str, "frames:{(.+)}") do
-		for j in string.gmatch(i, "(%[.-%])") do
-			opt = MovAny:UnserializeFrame(j)
-			if opt then
-				frames[opt.name] = opt
+end
+
+local function inRange(value, low, high)
+	return type(value) == "number" and value >= low and value <= high
+end
+
+function MovAny:ValidateFrameSettings(fn, opt)
+	if type(opt) ~= "table" or not importName(fn) then return importError() end
+	if opt.name and (self.lFrameNameRewrites[opt.name] or opt.name) ~= fn then
+		return importError(MOVANY.UNSERIALIZE_FRAME_NAME_DIFFERS)
+	end
+	local out = {name = fn}
+	for _, spec in pairs(importNumbers) do
+		local key, low, high = unpack(spec)
+		local value = opt[key]
+		if value ~= nil then
+			if not inRange(value, low, high) or (value == 0 and (key == "height" or key == "width")) then return importError() end
+			out[key] = value
+		end
+	end
+	for _, key in pairs(importFlags) do
+		local value = opt[key]
+		if value ~= nil then
+			if value == 0 or value == 1 then value = value == 1 end
+			if type(value) ~= "boolean" then return importError() end
+			if value or key == "clampToScreen" or key == "enableMouse" or key == "movable" then out[key] = value end
+		end
+	end
+	if opt.frameStrata ~= nil then
+		if not inList(self.DDMStrataList, opt.frameStrata) then return importError() end
+		out.frameStrata = opt.frameStrata
+	end
+	if opt.groups ~= nil then
+		if type(opt.groups) ~= "table" then return importError() end
+		for group, enabled in pairs(opt.groups) do
+			if not inRange(group, 1, 13) or group % 1 ~= 0 then return importError() end
+			if enabled == true or enabled == 1 then
+				out.groups = out.groups or {}
+				out.groups[group] = true
+			elseif enabled ~= false and enabled ~= 0 then
+				return importError()
 			end
 		end
 	end
-
-	local tName = sName
-	local ct = 1
-	while MADB.profiles[tName] do
-		tName = sName.." ("..ct..")"
-		ct = ct + 1
+	if opt.pos ~= nil then
+		local p = opt.pos
+		if type(p) ~= "table" or #p ~= 5 or not inList(self.DDMPointList, p[1]) or not inList(self.DDMPointList, p[3])
+			or not inRange(p[4], -1000000, 1000000) or not inRange(p[5], -1000000, 1000000) then return importError() end
+		local relative = self.lFrameNameRewrites[p[2]] or p[2]
+		if relative == fn then relative = "UIParent" end
+		if not importName(relative, true) then return importError() end
+		local parent = _G[relative]
+		while parent and parent ~= UIParent and parent.GetParent do
+			if parent == _G[fn] or (parent.IsForbidden and parent:IsForbidden()) then return importError() end
+			parent = parent:GetParent()
+		end
+		out.pos = {p[1], relative, p[3], p[4], p[5]}
 	end
-	MovAny:AddProfile(tName)
-	MADB.profiles[tName].frames = frames
+	local skipEvents = out.unregisterAllEvents
+	out.unregisterAllEvents = nil
+	return out, skipEvents
+end
 
-	maPrint(string.format(MOVANY.UNSERIALIZE_PROFILE_COMPLETED, tlen(frames), tName))
+function MovAny:ValidateFrameLinks(incoming, existing)
+	local checked = {}
+	for name in pairs(incoming) do
+		local path, relative = {}, name
+		while relative and not checked[relative] do
+			if path[relative] then return importError() end
+			path[relative] = true
+			local data = incoming[relative] or (existing and existing[relative])
+			relative = data and data.pos and data.pos[2]
+		end
+		for key in pairs(path) do checked[key] = true end
+	end
 	return true
 end
 
-function MovAny:UnserializeFrame(str, name)
-	str = string.gsub(str, "^%s+", "")
-	str = string.gsub(str, "%s+$", "")
-	str = string.gsub(str, "[\r\n]", "")
-	str = string.match(str, "%[(.+)%]")
-	--[s:0.70035458463692,h:1,p:("CENTER","UIParent","CENTER",1028.675318659,84.760391583122),n:"MAOptions"]
-	if not str then
-		maPrint(MOVANY.UNSERIALIZE_FRAME_INVALID_FORMAT)
-		return nil
-	end
-	str = str..","
-	local scannedName
-	local opt = {}
-	for m1, m2, m3 in string.gmatch(str, "(%a+):(.-),") do
-		if m1 == "s" then
-			opt.scale = tonumber(m2)
-		elseif m1 == "hi" then
-			opt.hidden = true
-		elseif m1 == "a" then
-			opt.alpha = tonumber(m2)
-		elseif m1 == "w" then
-			opt.width = tonumber(m2)
-		elseif m1 == "h" then
-			opt.height = tonumber(m2)
-		elseif m1 == "fs" then
-			opt.frameStrata = string.sub(m2, 2, -2)
-		elseif m1 == "cts" then
-			opt.clampToScreen = true
-		elseif m1 == "em" then
-			opt.enableMouse = true
-		elseif m1 == "m" then
-			opt.movable = true
-		elseif m1 == "uae" then
-			opt.unregisterAllEvents = true
-		elseif m1 == "dla" then
-			opt.disableLayerArtwork = true
-		elseif m1 == "dlb" then
-			opt.disableLayerBackground = true
-		elseif m1 == "dlbo" then
-			opt.disableLayerBorder = true
-		elseif m1 == "dlh" then
-			opt.disableLayerHighlight = true
-		elseif m1 == "dlo" then
-			opt.disableLayerOverlay = true
-		elseif m1 == "n" then
-			scannedName = string.sub(m2, 2, -2)
+local function importNumber(token)
+	if token and token:match("^[%+%-%.%deE]+$") then return tonumber(token) end
+end
+
+function MovAny:UnserializeFrame(str, name, inProfile)
+	if type(str) ~= "string" then return importError() end
+	local body = str:match("^%s*%[([^%[%]]+)%]%s*$")
+	if not body then return importError() end
+	body = body..","
+	local opt, seen, index = {}, {}, 1
+	while index <= #body do
+		local key, start = body:match("^%s*(%a+):()", index)
+		if not key or (seen[key] and key ~= "g") then return importError() end
+		seen[key] = true
+		if key == "p" then
+			local point, relative, anchor, x, y, nextIndex = body:match('^%("([^"]+)","([^"]+)","([^"]+)",([^,]+),([^%)]+)%),()', start)
+			if not nextIndex then return importError() end
+			opt.pos = {point, relative, anchor, importNumber(x), importNumber(y)}
+			index = nextIndex
+		else
+			local value, nextIndex = body:match("^([^,]+),()", start)
+			if not nextIndex then return importError() end
+			index = nextIndex
+			if key == "n" or key == "fs" then
+				local text = value:match('^"([^"]+)"$')
+				if not text then return importError() end
+				opt[key == "n" and "name" or "frameStrata"] = text
+			elseif importNumbers[key] then
+				local number = importNumber(value)
+				if not number then return importError() end
+				opt[importNumbers[key][1]] = number
+			elseif key == "g" then
+				local group = importNumber(value)
+				if not inRange(group, 1, 13) or group % 1 ~= 0 then return importError() end
+				opt.groups = opt.groups or {}
+				opt.groups[group] = true
+			elseif importFlags[key] and (value == "0" or value == "1") then
+				opt[importFlags[key]] = value == "1"
+			else
+				return importError()
+			end
 		end
-		-- XXX: what to do about groups?
 	end
+	if not opt.name then return importError() end
+	local fn = name or self.lFrameNameRewrites[opt.name] or opt.name
+	local valid, skipped = self:ValidateFrameSettings(fn, opt)
+	if skipped and not inProfile then maPrint(MOVANY.UNSERIALIZE_EVENTS_SKIPPED) end
+	return valid, skipped, opt.name
+end
 
-	for m1, m2, m3, m4, m5 in string.gmatch(str, "p:%(\"(.-)\",\"(.-)\",\"(.-)\",(-?%d+%.*%d*),(-?%d+%.*%d*)%)") do
-		opt.pos = {m1, m2, m3, tonumber(m4), tonumber(m5)}
+function MovAny:UnserializeProfile(str)
+	if type(str) ~= "string" then return importError() end
+	local body, name = str:match('^%s*frames:{(.*)},name:"([^"]+)"%s*$')
+	if not name or not name:find("%S") or name:find("[%c|]") then return importError(MOVANY.UNSERIALIZE_PROFILE_NO_NAME) end
+	local frames, seen, skipped, index = {}, {}, false, 1
+	while index <= #body do
+		local record, nextIndex = body:match("^%s*(%[[^%[%]]+%])%s*()", index)
+		if not nextIndex then return importError() end
+		local opt, events, source = self:UnserializeFrame(record, nil, true)
+		if not opt then return end
+		if seen[source] then return importError() end
+		seen[source] = true
+		if source == opt.name or not frames[opt.name] then frames[opt.name] = opt end
+		skipped = skipped or events
+		if nextIndex > #body then break end
+		if body:sub(nextIndex, nextIndex) ~= "," or nextIndex == #body then return importError() end
+		index = nextIndex + 1
 	end
-
-	if name and name ~= scannedName then
-		maPrint(MOVANY.UNSERIALIZE_FRAME_NAME_DIFFERS)
-		return
+	if not self:ValidateFrameLinks(frames) then return end
+	local target, count = name, 1
+	while MADB.profiles[target] do
+		target = name.." ("..count..")"
+		count = count + 1
 	end
-
-	opt.name = scannedName or name
-
-	return opt
+	if not self:AddProfile(target, true, true) then return end
+	MADB.profiles[target].frames = frames
+	MovAny_OptionsOnShow()
+	if skipped then maPrint(MOVANY.UNSERIALIZE_EVENTS_SKIPPED) end
+	maPrint(string.format(MOVANY.UNSERIALIZE_PROFILE_COMPLETED, tlen(frames), target))
+	return true
 end
 
 function MovAny:SerializeProfile(pn)
@@ -6055,9 +6003,19 @@ function MovAny:SerializeFrame(fn, opt)
 	local s = "["
 
 	for i, v in pairs(opt) do
-		if i == "pos" then
+		if i == "groups" then
+			for group, enabled in pairs(v) do
+				if enabled and type(group) == "number" then s = s.."g:"..group.."," end
+			end
+		elseif i == "backdropAlpha" then
+			s = s.."ba:"..v..","
+		elseif i == "forcedLock" and v then
+			s = s.."lock:1,"
+		elseif i == "disabled" and v then
+			s = s.."off:1,"
+		elseif i == "pos" then
 			s = s.."p:(\""..v[1].."\",\""..v[2].."\",\""..v[3].."\","..v[4]..","..v[5].."),"
-		elseif i == "hidden" then
+		elseif i == "hidden" and v then
 			s = s.."hi:1,"
 		elseif i == "alpha" then
 			s = s.."a:"..v..","
@@ -6070,22 +6028,22 @@ function MovAny:SerializeFrame(fn, opt)
 		elseif i == "frameStrata" then
 			s = s.."fs:\""..v.."\","
 		elseif i == "clampToScreen" then
-			s = s.."cts:1,"
+			s = s.."cts:"..(v and "1" or "0")..","
 		elseif i == "enableMouse" then
-			s = s.."em:1,"
+			s = s.."em:"..(v and "1" or "0")..","
 		elseif i == "movable" then
-			s = s.."m:1,"
-		elseif i == "unregisterAllEvents" then
+			s = s.."m:"..(v and "1" or "0")..","
+		elseif i == "unregisterAllEvents" and v then
 			s = s.."uae:1,"
-		elseif i == "disableLayerArtwork" then
+		elseif i == "disableLayerArtwork" and v then
 			s = s.."dla:1,"
-		elseif i == "disableLayerBackground" then
+		elseif i == "disableLayerBackground" and v then
 			s = s.."dlb:1,"
-		elseif i == "disableLayerBorder" then
+		elseif i == "disableLayerBorder" and v then
 			s = s.."dlbo:1,"
-		elseif i == "disableLayerHighlight" then
+		elseif i == "disableLayerHighlight" and v then
 			s = s.."dlh:1,"
-		elseif i == "disableLayerOverlay" then
+		elseif i == "disableLayerOverlay" and v then
 			s = s.."dlo:1,"
 		end
 	end

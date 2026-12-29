@@ -2,6 +2,77 @@ local _G, type, pairs, unpack, table, tinsert, tremove, string = _G, type, pairs
 
 local MovAny = _G.MovAny
 
+local panels = setmetatable({}, {__mode = "k"})
+local watched = setmetatable({}, {__mode = "k"})
+
+local releaseOnHide = setmetatable({}, {__mode = "k"})
+
+local function removeSpecial(name)
+	for i = #UISpecialFrames, 1, -1 do
+		if UISpecialFrames[i] == name then
+			tremove(UISpecialFrames, i)
+			break
+		end
+	end
+end
+
+local function watchPanel(f)
+	if watched[f] then return end
+	f:HookScript("OnHide", function(frame)
+		local fn = frame:GetName()
+		if releaseOnHide[frame] then
+			removeSpecial(fn)
+			releaseOnHide[frame] = nil
+		end
+		if MovAny:IsModified(fn, "pos") then MovAny:QueueFrame(fn) end
+	end)
+	watched[f] = true
+end
+
+local function detachPanel(f, name, opt)
+	if not UIPanelWindows[name] or f == GameMenuFrame or panels[f] then return end
+	if f:IsShown() then
+		watchPanel(f)
+		return
+	end
+	local state = {
+		window = UIPanelWindows[name],
+		defined = f:GetAttribute("UIPanelLayout-defined"),
+		enabled = f:GetAttribute("UIPanelLayout-enabled"),
+	}
+	panels[f] = state
+	opt.UIPanelWindows = true
+	UIPanelWindows[name] = nil
+	local set = f.SetAttributeNoHandler or f.SetAttribute
+	set(f, "UIPanelLayout-defined", nil)
+	set(f, "UIPanelLayout-enabled", false)
+	for _, entry in ipairs(UISpecialFrames) do
+		if entry == name then return end
+	end
+	tinsert(UISpecialFrames, name)
+	state.added = true
+end
+
+local function restorePanel(f, opt)
+	local state = panels[f]
+	if not state then return end
+	local name = f:GetName()
+	if state.added then
+		if f:IsShown() then
+			watchPanel(f)
+			releaseOnHide[f] = true
+		else
+			removeSpecial(name)
+		end
+	end
+	if not UIPanelWindows[name] then UIPanelWindows[name] = state.window end
+	local set = f.SetAttributeNoHandler or f.SetAttribute
+	set(f, "UIPanelLayout-defined", state.defined)
+	set(f, "UIPanelLayout-enabled", state.enabled)
+	panels[f] = nil
+	opt.UIPanelWindows = nil
+end
+
 local m = {
 	var = "pos",
 	orgVar = "orgPos",
@@ -19,7 +90,11 @@ local m = {
 	end,
 	Apply = function(self, e, f, opt)
 		opt = opt or e.userData or MovAny:GetUserData(e.name)
-		if not opt or e.noMove then
+		if not f or not opt or e.noMove then
+			return
+		end
+		if MovAny:ErrorNotInCombat(f, true) then
+			MovAny:QueueFrame(e.name)
 			return
 		end
 		if opt.pos then
@@ -40,11 +115,12 @@ local m = {
 			end
 
 			local fn = f:GetName()
-			if opt.orgPos == nil and not MovAny:IsContainer(f:GetName()) and string.match("BagFrame", f:GetName()) ~= nil then
+			if not opt.orgPos and not MovAny:IsContainer(fn) then
 				self:StoreOrgPoints(f, opt)
 			end
 
-			if UIPARENT_MANAGED_FRAME_POSITIONS[fn] then
+			if UIPARENT_MANAGED_FRAME_POSITIONS and UIPARENT_MANAGED_FRAME_POSITIONS[fn] then
+				f.MALayoutState = f.MALayoutState or {ignore = f.ignoreFramePositionManager}
 				f.ignoreFramePositionManager = true
 			end
 			MovAny:UnmanageFrame(f)
@@ -65,116 +141,49 @@ local m = {
 
 			if f.attachedChildren then
 				for i, v in pairs(f.attachedChildren) do
-					if not v.ignoreFramePositionManager and v.GetName and UIPARENT_MANAGED_FRAME_POSITIONS[v:GetName()] and not v.ignoreFramePositionManager and not MovAny:IsModified(v) and v.GetName and UIPARENT_MANAGED_FRAME_POSITIONS[v:GetName()] then
+					if not v.ignoreFramePositionManager and v.GetName and UIPARENT_MANAGED_FRAME_POSITIONS and UIPARENT_MANAGED_FRAME_POSITIONS[v:GetName()] and not MovAny:IsModified(v) and v.GetName and UIPARENT_MANAGED_FRAME_POSITIONS[v:GetName()] then
 						v.UMFP = true
 						v.ignoreFramePositionManager = true
 					end
 				end
 			end
 
-			if UIPanelWindows[fn] and f ~= GameMenuFrame then
-				local left = GetUIPanel("left")
-				local center = GetUIPanel("center")
-
-				if f == left then
-					UIParent.left = nil
-					if center then
-						UIParent.center = nil
-						UIParent.left = center
-					end
-				elseif f == center then
-					UIParent.center = nil
-				end
-
-				local wasShown = f:IsShown()
-				if f ~= TaxiFrame and f ~= MerchantFrame and f ~= BankFrame and f ~= QuestFrame and f ~= ClassTrainerFrame and (not MovAny:IsProtected(f) or not InCombatLockdown()) then
-					--[[
-					if MovAny.rendered then
-						--HideUIPanel(f)
-					else
-					]]
-						--[[
-						local sfx = GetCVar("Sound_EnableSFX")
-						if sfx then
-							SetCVar("Sound_EnableSFX", 0)
-						end
-						]]
-						if not MovAny.rendered and wasShown then
-							ShowUIPanel(f)
-						end
-
-						HideUIPanel(f)
-						--[[
-						if sfx then
-							SetCVar("Sound_EnableSFX", 1)
-						end
-						]]
-					--end
-				end
-
-				if opt then
-					opt.UIPanelWindows = UIPanelWindows[fn]
-				end
-				UIPanelWindows[fn] = nil
-				f:SetAttribute("UIPanelLayout-enabled", false)
-				tinsert(UISpecialFrames, f:GetName())
-
-				if wasShown and f ~= TaxiFrame and f ~= MerchantFrame and f ~= BankFrame and f ~= QuestFrame and f ~= ClassTrainerFrame and f ~= InspectFrame and (not MovAny:IsProtected(f) or not InCombatLockdown()) then
-					f:Show()
-				end
-			end
+			detachPanel(f, fn, opt)
 		end
 	end,
 	Reset = function(self, e, f, readOnly, opt)
 		opt = opt or e.userData or MovAny:GetUserData(e.name)
-		if not opt or e.noMove then
-			return
+		if not opt then return end
+		local resync = readOnly and e.resync and opt.pos
+		local layout = f.MALayoutState
+		local umfp
+		if not resync then
+			restorePanel(f, opt)
+			if f.MAOrgParent then
+				if f:GetParent() ~= f.MAOrgParent then f:SetParent(f.MAOrgParent) end
+				f.MAOrgParent = nil
+			end
+			if layout then
+				f.ignoreFramePositionManager = layout.ignore
+				f.MALayoutState = nil
+				umfp = not layout.manager and not layout.ignore
+			end
 		end
+		if e.noMove then return end
 		MovAny:UnlockPoint(f)
-
-		local umfp = nil
-		local resync = readOnly and e.resync
 		if MovAny:IsEditModeFrame(f) then
 			if opt.pos and not resync then
 				MovAny:ApplyEditModeAnchor(f)
 			end
-			if not readOnly then
-				opt.orgPos = nil
-			end
+			if not readOnly then opt.orgPos = nil end
 		elseif opt.orgPos then
-			if f.ignoreFramePositionManager then
-				umfp = not f.isManagedFrame
-				f.ignoreFramePositionManager = nil
-			end
 			self:RestoreOrgPoints(f, opt, readOnly)
-			if f.isManagedFrame and f.layoutParent and not resync then
-				f.layoutParent:AddManagedFrame(f)
-			end
-		else
-			if f.ignoreFramePositionManager then
-				f.ignoreFramePositionManager = nil
-			end
-			--f:ClearAllPoints()
-			return
 		end
-		--[[
-		if not readOnly and f.MAUnanchoredRelatives then
-			--dbg(f:GetName().." got unanchored relatives")
-			for i, v in pairs(f.MAUnanchoredRelatives) do
-				if not MovAny:IsModified(v) then
-					--dbg(" restoring anchor to "..v:GetName().." ")
-					MovAny:UnlockPoint(v)
-					if v.MAOrgPoint then
-						v:SetPoint(unpack(v.MAOrgPoint))
-						v.MAOrgPoint = nil
-					end
-				--else
-					--dbg("skipping hooked relative: "..v:GetName())
-				end
-			end
-			f.MAUnanchoredRelatives = nil
+		if layout and layout.manager and not resync and layout.manager.AddManagedFrame then
+			layout.manager:AddManagedFrame(f)
 		end
-		--]]
+		if not resync then MovAny:RestoreRelatives(f) end
+		if not opt.pos and not layout then return end
 		if e.positionReset then
 			e:positionReset(f, opt, readOnly)
 		end
@@ -195,32 +204,10 @@ local m = {
 			end
 		end
 
-		if opt.UIPanelWindows and not readOnly then
-			for i, v in pairs(UISpecialFrames) do
-				if v == e.name then
-					tremove(UISpecialFrames, i)
-					break
-				end
-			end
-
-			if not readOnly then
-				UIPanelWindows[ f:GetName() ] = opt.UIPanelWindows
-				opt.UIPanelWindows = nil
-			end
-
-			if not readOnly and f:IsShown() and f ~= MerchantFrame and f ~= BankFrame and f ~= QuestFrame and f ~= ClassTrainerFrame and (not MovAny:IsProtected(f) or not InCombatLockdown()) then
-				f:SetAttribute("UIPanelLayout-enabled", true)
-				ShowUIPanel(f)
-			else
-				f:SetAttribute("UIPanelLayout-enabled", true)
-			end
-		end
-
 		if umfp and not InCombatLockdown() then
 			UIParent_ManageFramePositions()
 		end
 
-		f.MAOrgParent = nil
 	end,
 	StoreOrgPoints = function(self, f, opt)
 		local np = f:GetNumPoints()
@@ -233,6 +220,17 @@ local m = {
 			end
 		end
 		if not opt.orgPos then
+			local panel = UIPanelWindows[f:GetName()]
+			if panel and (panel.area == "left" or panel.area == "doublewide") and UIParent.GetAttribute then
+				local x = UIParent:GetAttribute("LEFT_OFFSET")
+				local y = UIParent:GetAttribute("TOP_OFFSET")
+				if x and y then
+					y = y + (panel.yoffset or 0)
+					if ClampUIPanelY then y = ClampUIPanelY(f, y, panel.minYOffset, panel.bottomClampOverride) end
+					opt.orgPos = {"TOPLEFT", "UIParent", "TOPLEFT", x + (panel.xoffset or 0), y}
+					return
+				end
+			end
 			if f == TargetFrameSpellBar then
 				opt.orgPos = {"BOTTOM", "TargetFrame", "BOTTOM", -15, 10}
 			elseif f == FocusFrameSpellBar then
@@ -257,32 +255,16 @@ local m = {
 		end
 	end,
 	RestoreOrgPoints = function(self, f, opt, readOnly)
-		f:ClearAllPoints()
-
-		if opt then -- and not opt.UIPanelWindows
-			if type(opt.orgPos) == "table" then
-				if type(opt.orgPos[1]) == "table" then
-					for i, v in pairs(opt.orgPos) do
-						f:ClearAllPoints()
-						if f.MASetPoint then
-							f:MASetPoint(unpack(v))
-						else
-							f:SetPoint(unpack(v))
-						end
-					end
-				else
-					f:ClearAllPoints()
-					if f.MASetPoint then
-						f:MASetPoint(unpack(opt.orgPos))
-					else
-						f:SetPoint(unpack(opt.orgPos))
-					end
-				end
+		if not opt or type(opt.orgPos) ~= "table" then return end
+		MovAny:ClearAllPoints(f)
+		if type(opt.orgPos[1]) == "table" then
+			for i = 1, #opt.orgPos do
+				MovAny:SetPoint(f, unpack(opt.orgPos[i]))
 			end
-			if not readOnly then
-				opt.orgPos = nil
-			end
+		else
+			MovAny:SetPoint(f, unpack(opt.orgPos))
 		end
+		if not readOnly then opt.orgPos = nil end
 	end,
 	GetFirstOrgPoint = function(self, opt)
 		if opt then -- and not opt.UIPanelWindows

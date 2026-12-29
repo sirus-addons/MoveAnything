@@ -34,8 +34,8 @@ local m = {
 				opt.disableLayerBorder = nil
 				opt.disableLayerHighlight = nil
 				opt.disableLayerOverlay = nil
-				return
 			end
+			return
 		end
 		if opt and opt.disableLayerArtwork then
 			f:EnableDrawLayer("ARTWORK")

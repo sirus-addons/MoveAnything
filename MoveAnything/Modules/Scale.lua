@@ -12,7 +12,11 @@ local m = {
 	end,
 	Apply = function(self, e, f, opt)
 		opt = opt or e.userData or MovAny:GetUserData(e.name)
-		if not opt or not self:CanBeScaled(f, e) then
+		if not f or not opt or not self:CanBeScaled(f, e) then
+			return
+		end
+		if MovAny:ErrorNotInCombat(f, true) then
+			MovAny:QueueFrame(e.name)
 			return
 		end
 		MovAny:UnlockScale(f)
@@ -52,7 +56,7 @@ local m = {
 					f.OnMAScale(f, opt.width, opt.height)
 				end
 			end
-		elseif opt.scale ~= nil and opt.scale >= 0 then
+		elseif opt.scale ~= nil and opt.scale > 0 then
 			if not opt.orgScale then
 				opt.orgScale = f:GetScale()
 			end
@@ -93,7 +97,7 @@ local m = {
 	Reset = function(self, e, f, readOnly, opt, noLinkedScaling)
 		opt = opt or e.userData or MovAny:GetUserData(e.name)
 		-- XX: should prolly change the second following condition to self:CanBeScaled(f, e)
-		if not opt or (f.GetName and e.noScale) then
+		if not f or not opt or (f.GetName and e.noScale) then
 			return
 		end
 
@@ -160,7 +164,7 @@ local m = {
 				end
 				if f.attachedChildren and not f.MADontScaleChildren then
 					for i, v in pairs(f.attachedChildren) do
-						if not e:IsModified(v) then
+						if not MovAny:IsModified(v) then
 							if self:CanBeScaled(v, e) then
 								if MovAny:IsProtected(v) and InCombatLockdown() then
 									MovAny.pendingFrames[v:GetName()] = e
@@ -175,8 +179,8 @@ local m = {
 					local lf
 					for i, v in pairs(e.linkedScaling) do
 						lf = _G[v]
-						if lf then
-							self:Reset(e, lf, true)
+						if lf and not MovAny:IsModified(v) then
+							self:Reset(e, lf, true, opt, true)
 						end
 					end
 				end
@@ -191,10 +195,11 @@ local m = {
 		end
 	end,
 	CanBeScaled = function(self, f, e, mode)
-		e = e or (f.GetName and MovAny.API:GetElement(f:GetName())) or nil
+		e = e or (f and f.GetName and MovAny.API:GetElement(f:GetName())) or nil
 		if not e then
 			return nil
 		end
+		if not f then return end
 		if not mode and e.scaleWH then
 			return true
 		end

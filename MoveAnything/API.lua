@@ -125,7 +125,7 @@ local m = {
 	end,
 	RemoveCustomElement = function(self, fn)
 		local e = self:GetElement(fn)
-		if not e.default then
+		if e and not e.default then
 			e:Delete()
 		end
 	end,
@@ -230,6 +230,8 @@ elemMetaTable = {__index = {
 					return true
 				end
 			elseif opt.pos or opt.hidden or opt.scale ~= nil or opt.alpha ~= nil or opt.frameStrata ~= nil or
+			opt.width ~= nil or opt.height ~= nil or opt.backdropAlpha ~= nil or opt.clampToScreen ~= nil or
+			opt.enableMouse ~= nil or opt.movable ~= nil or
 					opt.disableLayerArtwork ~= nil or opt.disableLayerBackground ~= nil or opt.disableLayerBorder ~= nil or
 					opt.disableLayerHighlight ~= nil or opt.disableLayerOverlay ~= nil or opt.unregisterAllEvents ~= nil or 
 					opt.groups ~= nil or opt.forcedLock ~= nil then
@@ -238,7 +240,15 @@ elemMetaTable = {__index = {
 		end
 	end,
 	Sync = function(e, f)
-		if not e:IsModified() then
+		if not e:IsModified() or e.userData.disabled or e.refuseSync then return true end
+		if InCombatLockdown() or MovAny:IsEditing() then
+			MovAny.pendingFrames[e.name] = e
+			return
+		end
+		local pos = not e.noMove and e.userData.pos
+		if pos and type(pos[2]) == "string" and not _G[pos[2]] then
+			MovAny.waitingFor[pos[2]] = true
+			MovAny.pendingFrames[e.name] = e
 			return
 		end
 		if e.runOnce then
@@ -252,7 +262,7 @@ elemMetaTable = {__index = {
 		if not e.userData.disabled and not e.refuseSync then
 			if not e.runBeforeInteract or not e:runBeforeInteract() then
 				if not f then
-					if e.f then
+					if e.f and (_G[e.name] == nil or _G[e.name] == e.f) then
 						f = e.f
 					else
 						f = _G[e.name]
@@ -266,7 +276,7 @@ elemMetaTable = {__index = {
 						end
 						
 						if MovAny:HookFrame(e, f, nil, true) then
-							e:Apply(f, e.userData)
+							if e:Apply(f, e.userData) then return end
 							
 							if e.runAfterInteract then
 								e:runAfterInteract()
@@ -317,41 +327,30 @@ elemMetaTable = {__index = {
 		end
 	end,
 	Reset = function(e, f, readOnly, opt, dontResetHide)
+		local resync = e.resync
 		e.resync = dontResetHide
-		if f and f.MAHooked and f.SetUserPlaced and f:IsUserPlaced() and (f:IsMovable() or f:IsResizable()) then
-			if f:IsUserPlaced() then
-				if f.MAWasUserPlaced then
-					f.MAWasUserPlaced = nil
-				else
-					f:SetUserPlaced(nil)
-				end
-			end
-			if f:IsMovable() then
-				if f.MAWasMovable then
-					f.MAWasMovable = nil
-				else
-					f:SetMovable(nil)
-				end
-			end
-			if f:IsResizable() then
-				if f.MAWasResizable then
-					f.MAWasResizable = nil
-				else
-					f:SetResizable(nil)
-				end
-			end
-		end
 		if f.OnMAPreReset then
 			f:OnMAPreReset(readOnly, opt, e)
 		end
 
 		for i, m in ipairs(MovAny.modules) do
 			--if not exclude or not exclude[v.name] then
-			if not dontResetHide or m.name ~= "Hide" then
+			if not dontResetHide or m.name ~= "Visibility" then
 				m:Reset(e, f, readOnly, opt)
 			end
 		end
 
+		e.resync = resync
+		if f.MAPlacement then
+			local original = f.MAPlacement
+			f.MAPlacement = nil
+			if f:IsUserPlaced() ~= original.placed then
+				if not f:IsMovable() then f:SetMovable(true) end
+				f:SetUserPlaced(original.placed)
+			end
+			if original.preventedSave then f:SetDontSavePosition(false) end
+			if f:IsMovable() ~= original.movable then f:SetMovable(original.movable) end
+		end
 		f.MAHooked = nil
 
 		if f.OnMAPostReset then

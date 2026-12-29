@@ -13,6 +13,25 @@ local ReloadUI = ReloadUI
 local MovAny = _G.MovAny
 local MOVANY = _G.MOVANY
 
+function MovAny:ImportFrame(fn, opt, expected)
+	if not fn or (expected and expected ~= self.userData) then return end
+	local settings = self:CopyFrameSettings(opt, fn)
+	if not settings then return end
+	if not self:IsModified(fn, nil, settings) then
+		maPrint(MOVANY.UNSERIALIZE_FRAME_INVALID_FORMAT)
+		return
+	end
+	if not self:ValidateFrameLinks({[fn] = settings}, self.userData) then return end
+	if self:DeferChange("ImportFrame", fn, settings, self.userData) then return true end
+	if self.userData[fn] then self:ResetFrame(fn, true, true) end
+	self.userData[fn] = settings
+	local e = self.API:AddElementIfNew(fn)
+	e:SetUserData(settings)
+	e:Sync()
+	self:UpdateGUIIfShown(true)
+	return true
+end
+
 function MovAny:PortDialog(mode, fn)
 	if not self.portDlg then
 		self.portDlg = self:CreatePortDialog()
@@ -80,7 +99,7 @@ function MovAny:CreatePortDialog()
 	local profileDropDownButton = CreateFrame("Button", fn.."Profile", pd, "UIDropDownMenuTemplate")
 	local profileNoneLabel = pd:CreateFontString()
 	
-	local textCheck = CreateFrame("CheckButton", fn.."Enabled", pd, "MACheckButtonTemplate")
+	local textCheck = CreateFrame("CheckButton", fn.."TextEnabled", pd, "MACheckButtonTemplate")
 	local textEditBox = CreateFrame("EditBox", fn.."TextEdit", pd, "InputBoxTemplate")
 	
 	local actionButton = CreateFrame("Button", fn.."ExportButton", pd, "MAButtonTemplate")
@@ -182,36 +201,18 @@ function MovAny:CreatePortDialog()
 	actionButton:SetSize(75, 22)
 	actionButton:SetPoint("BOTTOMRIGHT", pd, "BOTTOMRIGHT", -8, 10)
 	actionButton:SetScript("OnClick", function()
+		if pd.profileFrames ~= MovAny.userData then pd:Hide() return end
 		if pd.mode == 1 then
 			if pd.fn then
 				if textEditBox:IsShown() then
 					local opt = MovAny:UnserializeFrame(textEditBox:GetText(), pd.fn)
-					if opt then
-						MADB.profiles[MovAny:GetProfileName()].frames[pd.fn] = opt
-						local e = MovAny.API:GetElement(pd.fn)
-						e:Sync()
-						pd:CloseDialog()
-						MovAny:UpdateGUIIfShown(true)
-					end
+					if opt and MovAny:ImportFrame(pd.fn, opt) then pd:CloseDialog() end
 				else
 					-- import pd.fn from selected profile
 					local pn = UIDropDownMenu_GetSelectedValue(profileDropDownButton)
 					local p = MADB.profiles[pn]
-					local oldOpt = MADB.profiles[MovAny:GetProfileName()].frames[pd.fn]
-					if type(p) == "table" then
-						if oldOpt then
-							MovAny:ResetFrame(pd.fn, nil, true)
-						end
-						local opt = MA_tdeepcopy(p.frames[pd.fn])
-						MADB.profiles[MovAny:GetProfileName()].frames[pd.fn] = opt
-						local e = MovAny.API:GetElement(pd.fn)
-						if e then
-							e:SetUserData(opt)
-							MovAny.pendingFrames[pd.fn] = e
-						end
-						MovAny:SyncFrames()
+					if p and p.frames and p.frames[pd.fn] and MovAny:ImportFrame(pd.fn, p.frames[pd.fn]) then
 						pd:CloseDialog()
-						MovAny:UpdateGUIIfShown(true)
 					end
 				end
 			else
@@ -223,11 +224,8 @@ function MovAny:CreatePortDialog()
 				else
 					-- import selected profile
 					local pn = UIDropDownMenu_GetSelectedValue(profileDropDownButton)
-					MovAny:ResetProfile(true)
-					MovAny:CopyProfile(pn, MovAny:GetProfileName())
-					MovAny:SyncAllFrames()
-					pd:CloseDialog()
-					MovAny:UpdateGUIIfShown(true)
+					if not MADB.profiles[pn] or pn == MovAny:GetProfileName() then return end
+					if MovAny:CopyProfile(pn, MovAny:GetProfileName()) then pd:CloseDialog() end
 				end
 			end
 		elseif pd.mode == 2 then
@@ -236,16 +234,21 @@ function MovAny:CreatePortDialog()
 					--export pd.fn to selected profile
 					local pn = UIDropDownMenu_GetSelectedValue(profileDropDownButton)
 					local p = MADB.profiles[MovAny:GetProfileName()]
-					if type(p) == "table" then
-						MADB.profiles[pn].frames[pd.fn] = MA_tdeepcopy(p.frames[pd.fn])
+					if p and p.frames[pd.fn] and MADB.profiles[pn] and pn ~= MovAny:GetProfileName() then
+						local settings = MovAny:CopyFrameSettings(p.frames[pd.fn], pd.fn)
+						if not settings or not MovAny:IsModified(pd.fn, nil, settings) then return end
+						local target = MADB.profiles[pn].frames
+						if not MovAny:ValidateFrameLinks({[pd.fn] = settings}, target) then return end
+						target[pd.fn] = settings
+						pd:CloseDialog()
 					end
-					pd:CloseDialog()
 				end
 			else
 				if not textEditBox:IsShown() then
 					-- export profile to selected profile
-					MovAny:CopyProfile(MovAny:GetProfileName(), UIDropDownMenu_GetSelectedValue(profileDropDownButton))
-					pd:CloseDialog()
+					if MovAny:CopyProfile(MovAny:GetProfileName(), UIDropDownMenu_GetSelectedValue(profileDropDownButton)) then
+						pd:CloseDialog()
+					end
 				end
 			end
 		end
@@ -254,6 +257,7 @@ function MovAny:CreatePortDialog()
 	pd.PrepareDialog = function(self, mode, fn)
 		self.mode = mode
 		self.fn = fn
+		self.profileFrames = MovAny.userData
 		
 		local s = ""
 		local dir = ""

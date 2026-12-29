@@ -56,7 +56,6 @@ local editModeHidden = EditModeManagerFrame and {
 	"PartyMember3DebuffsMover",
 	"PartyMember4DebuffsMover",
 	"PetDebuffsMover",
-	"RaidUnitFramesMover",
 	"WatchFrameMover",
 	"ObjectiveTrackerFrameMover",
 	"ObjectiveTrackerFrameScaleMover",
@@ -82,10 +81,26 @@ if editModeHidden then
 	end
 	local renamed = {
 		BagButtonsMover = "BagsBar",
+		BagButtonsVerticalMover = "BagsBar",
+		BasicActionButtonsMover = "MainMenuBar",
+		BasicActionButtonsVerticalMover = "MainMenuBar",
+		PetActionButtonsVerticalMover = "PetActionBarFrame",
+		ShapeshiftButtonsVerticalMover = "ShapeshiftBarFrame",
+		MicroButtonsVerticalMover = "MicroMenuContainer",
+		MicroButtonsSplitMover = "MicroMenuContainer",
+		MultiBarRightHorizontalMover = "MultiBarRight",
+		MultiBarLeftHorizontalMover = "MultiBarLeft",
 		PlayerBuffsMover = "BuffFrame",
 		PlayerDebuffsMover = "DebuffFrame",
 		ShapeshiftButtonsMover = "ShapeshiftBarFrame",
+		PetActionButtonsMover = "PetActionBarFrame",
+		MicroButtonsMover = "MicroMenuContainer",
+		ObjectiveTrackerFrameMover = "ObjectiveTrackerFrame",
+		WatchFrameMover = "ObjectiveTrackerFrame",
 	}
+	for previous, current in pairs(renamed) do
+		MovAny.lFrameNameRewrites[previous] = current
+	end
 	for _, names in ipairs({MovAny.lTranslate, MovAny.lTranslateSec}) do
 		for k, v in pairs(names) do
 			names[k] = renamed[v] or v
@@ -178,6 +193,9 @@ local m = {
 --		API:AddElement({name = "BagsMover", displayName = NEW_ICON .. "All Bags", noHide = 1}, c)
 		API:AddElement({name = "BagButtonsMover", displayName = "Bag Buttons"}, c)
 		API:AddElement({name = "BagButtonsVerticalMover", displayName = "Bag Buttons - Vertical"}, c)
+		if ContainerFrameCombinedBags then
+			API:AddElement({name = "ContainerFrameCombinedBags", displayName = "Combined Bags"}, c)
+		end
 		API:AddElement({name = "BagFrame1", displayName = "Backpack"}, c)
 		API:AddElement({name = "BagFrame2", displayName = "Bag 1"}, c)
 		API:AddElement({name = "BagFrame3", displayName = "Bag 2"}, c)
@@ -220,6 +238,9 @@ local m = {
 
 		c = API:GetCategory("Blizzard Bank")
 		local bf = API:AddElement({name = "BankFrame", displayName = "Bank"}, c)
+		if ContainerFrameCombinedBank then
+			API:AddElement({name = "ContainerFrameCombinedBank", displayName = "Combined Bank"}, c)
+		end
 		API:AddElement({name = "BankBagFrame1", displayName = "Bank Bag 1", refuseSync = MOVANY.FRAME_ONLY_WHEN_BANK_IS_OPEN}, c)
 		API:AddElement({name = "BankBagFrame2", displayName = "Bank Bag 2", refuseSync = MOVANY.FRAME_ONLY_WHEN_BANK_IS_OPEN}, c)
 		API:AddElement({name = "BankBagFrame3", displayName = "Bank Bag 3", refuseSync = MOVANY.FRAME_ONLY_WHEN_BANK_IS_OPEN}, c)
@@ -230,10 +251,10 @@ local m = {
 
 		c = API:GetCategory("Blizzard Bottom Bar")
 		API:AddElement({name = "MainMenuBar", displayName = "Main Bar", run = function ()
-			if not MovAny:IsModified(VehicleMenuBar, pos) then
-				local v = _G["VehicleMenuBar"]
+			local v = VehicleMenuBar
+			if v and not EditModeManagerFrame and not MovAny:IsModified(v, "pos") and not InCombatLockdown() then
 				v:ClearAllPoints()
-				v:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", (UIParentGetWidth() / 2) - (v:GetWidth() / 2), 0)
+				v:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", (UIParent:GetWidth() - v:GetWidth()) / 2, 0)
 			end
 		end, hideList = {
 			{"MainMenuBarArtFrame", "BACKGROUND","ARTWORK"},
@@ -300,11 +321,15 @@ local m = {
 
 		c = API:GetCategory("Class Specific")
 		API:AddElement({name = "RuneFrame", displayName = "Deathknight Runes"}, c)
---		API:AddElement({name = "EclipseBarFrame", displayName = "Druid Eclipse Bar"}, c)
---		API:AddElement({name = "PaladinPowerBar", displayName = "Paladin Holy Power Bar"}, c)
+		API:AddElement({name = "EclipseBarFrame", displayName = "Druid Eclipse Bar"}, c)
+		API:AddElement({name = "PaladinPowerBar", displayName = "Paladin Holy Power Bar"}, c)
 		API:AddElement({name = "MultiCastActionBarFrame", displayName = NEW_ICON .. "Shaman Totem bar"}, c)
 		API:AddElement({name = "TotemFrame", displayName = "Shaman Totem Timers"}, c)
---		API:AddElement({name = "ShardBarFrame", displayName = "Warlock Soul Shards"}, c)
+		API:AddElement({name = "WarlockPowerFrame", displayName = "Warlock Power Bar"}, c)
+		API:AddElement({name = "PriestBarFrame", displayName = "Shadow Priest Orbs"}, c)
+		API:AddElement({name = "MonkHarmonyBar", displayName = "Monk Chi Bar"}, c)
+		API:AddElement({name = "MonkStaggerBar", displayName = "Monk Stagger Bar"}, c)
+		API:AddElement({name = "PlayerFrameAlternateManaBar", displayName = "Alternate Mana Bar"}, c)
 
 		c = API:GetCategory("Dungeons & Raids")
 		API:AddElement({name = "LFDParentFrame", displayName = "Dungeon Finder"}, c)
@@ -350,7 +375,7 @@ local m = {
 		API:AddElement({name = "CompactRaidFrameBuffTooltipsMover", displayName = NEW_ICON .. "Raid Frame Buff Tooltips"}, c)
 		API:AddElement({name = "CompactRaidFrameDebuffTooltipsMover", displayName = NEW_ICON .. "Raid Frame Debuff Tooltips"}, c)
 --		API:AddElement({name = "RolePollPopup", displayName = "Raid Role Popup"}, c)
-		API:AddElement({name = "RaidUnitFramesMover", displayName = NEW_ICON .. "Raid Unit Frames"}, c)
+		API:AddElement({name = "CompactRaidFrameContainer", displayName = NEW_ICON .. "Raid Unit Frames"}, c)
 --		API:AddElement({name = "RaidPullout1", displayName = "Raid Group Pullout 1"}, c)
 --		API:AddElement({name = "RaidPullout2", displayName = "Raid Group Pullout 2"}, c)
 --		API:AddElement({name = "RaidPullout3", displayName = "Raid Group Pullout 3"}, c)
@@ -619,6 +644,7 @@ local m = {
 				API:GetElement("PartyMemberFrame"..i).noMove = 1
 			end
 			API:GetElement("MainMenuBar").hideList = nil
+			API:GetElement("MainMenuBar").run = nil
 			c = API:GetCategory("Achievements & Quests")
 			API:AddElement({name = "ObjectiveTrackerFrame", displayName = "Objectives Window"}, c)
 			c = API:GetCategory("Blizzard Bags")
@@ -632,7 +658,6 @@ local m = {
 			API:AddElement({name = "MicroMenuContainer", displayName = "Micro Menu"}, c)
 			c = API:GetCategory("Dungeons & Raids")
 			API:AddElement({name = "BossTargetFrameContainer", displayName = "Raid Boss Health Bars"}, c)
-			API:AddElement({name = "CompactRaidFrameContainer", displayName = "Raid Unit Frames"}, c)
 			c = API:GetCategory("Unit: Party")
 			API:AddElement({name = "PartyFrame", displayName = "Party Members"}, c)
 			c = API:GetCategory("Unit: Player")
