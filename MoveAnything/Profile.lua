@@ -11,8 +11,11 @@ StaticPopupDialogs["MOVEANYTHING_PROFILE_RESET_CONFIRM"] = {
 	text = MOVANY.PROFILE_RESET_CONFIRM,
 	button1 = YES,
 	button2 = NO,
-	OnAccept = function()
-		MovAny:ResetProfile()
+	OnShow = function(self)
+		self.profileFrames = MovAny.userData
+	end,
+	OnAccept = function(self)
+		if self.profileFrames == MovAny.userData then MovAny:ResetProfile() end
 	end,
 	timeout = 0,
 	exclusive = 0,
@@ -108,8 +111,11 @@ StaticPopupDialogs["MOVEANYTHING_PROFILE_DELETE"] = {
 	text = MOVANY.PROFILE_DELETE_TEXT,
 	button1 = MOVANY.DELETE,
 	button2 = CANCEL,
+	OnShow = function(self)
+		self.profileFrames = MovAny.userData
+	end,
 	OnAccept = function(self)
-		MovAny:DeleteProfile(MovAny:GetProfileName())
+		if self.profileFrames == MovAny.userData then MovAny:DeleteProfile(MovAny:GetProfileName()) end
 	end,
 	timeout = 0,
 	exclusive = 0,
@@ -118,15 +124,25 @@ StaticPopupDialogs["MOVEANYTHING_PROFILE_DELETE"] = {
 	hideOnEscape = 1
 }
 
-function MovAny:ResetProfile(readOnly)
-	local f
+function MovAny:ResetProfile(readOnly, expected)
+	if expected and expected ~= self.userData then return end
+	if self:DeferChange("ResetProfile", readOnly or false, self.userData) then return end
+	for _, editor in pairs(self.frameEditors) do editor:CloseDialog(true) end
+	if self.portDlg then self.portDlg:Hide() end
 	for i, v in pairs(self.userData) do
-		f = _G[i]
-		if f and f.MAHooked then
+		local f = _G[i]
+		if type(f) == "table" and f.MAHooked then
 			self:ResetFrame(i, true, true)
+		elseif type(f) == "table" then
+			self:ResetEditedFrame(i, f, v)
 		end
+		v.orgAlpha, v.orgBackdropAlpha, v.orgFrameStrata = nil, nil, nil
+		v.orgMovable, v.orgEnableMouse, v.orgClampToScreen = nil, nil, nil
+		v.orgPos, v.orgScale, v.orgWidth, v.orgHeight = nil, nil, nil, nil
 	end
 	self.API:ClearElementsUserData()
+	table.wipe(self.pendingActions)
+	table.wipe(self.pendingFrames)
 	self:ReanchorRelatives()
 	if not readOnly then
 		table.wipe(self.userData)
@@ -144,31 +160,43 @@ function MovAny:GetProfileName()
 	end
 end
 
-function MovAny:CopyProfile(fromName, toName)
-	if fromName == toName then
-		return
+function MovAny:CopyFrameSettings(source, name)
+	if type(source) ~= "table" then return end
+	local settings, skipped = self:ValidateFrameSettings(name or source.name, source)
+	if skipped then maPrint(MOVANY.UNSERIALIZE_EVENTS_SKIPPED) end
+	return settings
+end
+
+function MovAny:CopyProfile(fromName, toName, expectedSource, expectedTarget)
+	local source, target = MADB.profiles[fromName], MADB.profiles[toName]
+	if not source or type(toName) ~= "string" or not toName:find("%S") or fromName == toName then return end
+	if expectedSource and (source ~= expectedSource or (target or false) ~= expectedTarget) then return end
+	if self:DeferChange("CopyProfile", fromName, toName, source, target or false) then return end
+	local incoming, skipped = {}, false
+	for name, val in pairs(source.frames) do
+		local settings, events = self:ValidateFrameSettings(name, val)
+		if not settings then return end
+		if self:IsModified(name, nil, settings) then incoming[name] = settings end
+		skipped = skipped or events
 	end
-	if MADB.profiles[toName] == nil then
-		self:AddProfile(toName, true)
+	if not self:ValidateFrameLinks(incoming, target and target.frames) then return end
+	if skipped then maPrint(MOVANY.UNSERIALIZE_EVENTS_SKIPPED) end
+	if not target and not self:AddProfile(toName, true) then return end
+	local current = self:GetProfileName() == toName
+	if current then self:ResetProfile(true) end
+	local frames = MADB.profiles[toName].frames
+	for name, settings in pairs(incoming) do
+		local data = self.lVirtualMovers[name]
+		if data and data.excludes then frames[data.excludes] = nil end
+		if data and data.excludes2 then frames[data.excludes2] = nil end
+		frames[name] = settings
 	end
-	local l, vm, e
-	local curProfileName = self:GetProfileName()
-	for i, val in pairs(MADB.profiles[fromName].frames) do
-		l = MA_tcopy(val)
-		l.cat = nil
-		data = self.lVirtualMovers[i]
-		if data and data.excludes then
-			MADB.profiles[toName].frames[data.excludes] = nil
+	if current then
+		for name, opt in pairs(frames) do
+			self.API:AddElementIfNew(name):SetUserData(opt)
 		end
-		
-		if toName == curProfileName then
-			e = self.API:GetElement(i)
-			if e then
-				e:SetUserData(l)
-			end
-		end
-		
-		MADB.profiles[toName].frames[i] = l
+		self:SyncAllFrames(true)
+		self:UpdateGUIIfShown(true)
 	end
 	return true
 end
@@ -188,7 +216,9 @@ function MovAny:AddProfile(pn, silent, dontUpdate)
 	return true
 end
 
-function MovAny:DeleteProfile(pn)
+function MovAny:DeleteProfile(pn, expected)
+	if not MADB.profiles[pn] or (expected and expected ~= MADB.profiles[pn]) then return end
+	if self:DeferChange("DeleteProfile", pn, MADB.profiles[pn]) then return end
 	if pn == "default" then
 		maPrint(string.format(MOVANY.PROFILE_CANT_DELETE_DEFAULT, pn))
 		return
@@ -208,12 +238,8 @@ function MovAny:DeleteProfile(pn)
 	if current then
 		self.userData = MADB.profiles[self:GetProfileName()].frames
 		
-		local e
 		for i, v in pairs(self.userData) do
-			e = self.API:GetElement(i)
-			if e then
-				e:SetUserData(v)
-			end
+			self.API:AddElementIfNew(i):SetUserData(v)
 		end
 		
 		self:SyncAllFrames(true)
@@ -224,7 +250,7 @@ function MovAny:DeleteProfile(pn)
 end
 
 function MovAny:RenameProfile(pn, nn)
-	if pn == nn or nn == "default" or nn == "" then
+	if pn == nn or pn == "default" or nn == "" or MADB.profiles[nn] then
 		return
 	end
 	local p = MADB.profiles[pn]
@@ -244,24 +270,25 @@ function MovAny:RenameProfile(pn, nn)
 end
 
 function MovAny:UpdateProfile()
+	if self:DeferChange("UpdateProfile") then return end
 	if self.userData then
 		self:ResetProfile(true)
-		self.API:ClearElementsUserData()
 	end
 	self.userData = MADB.profiles[self:GetProfileName()].frames
 	
 	local e
 	for i, v in pairs(self.userData) do
 		e = self.API:GetElement(i)
-		if e then
-			e:SetUserData(v)
-		end
+		if not e then e = self.API:AddElementIfNew(i) end
+		e:SetUserData(v)
 	end
 	self:SyncAllFrames(true)
 	self:UpdateGUIIfShown(true)
 end
 
-function MovAny:ChangeProfile(profile)
+function MovAny:ChangeProfile(profile, expected)
+	if not MADB.profiles[profile] or (expected and expected ~= MADB.profiles[profile]) then return end
+	if self:DeferChange("ChangeProfile", profile, MADB.profiles[profile]) then return end
 	self:ResetProfile(true)
 	local char = MADB.characters[self:GetCharacterIndex()]
 	if not char then
@@ -276,9 +303,10 @@ function MovAny:ChangeProfile(profile)
 	for i, v in pairs(self.userData) do
 		e = self.API:GetElement(i)
 		if e then
-			e.SetUserData(v)
+			e:SetUserData(v)
 		else
 			e = self.API:AddElementIfNew(i)
+			e:SetUserData(v)
 		end
 	end
 

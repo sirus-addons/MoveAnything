@@ -8,7 +8,7 @@ local m = {
 		return (o.SetBackdropColor)
 	end,
 	Apply = function(self, e, f)
-		if not e.userData or e.NoBackdrop then
+		if not e.userData or e.NoBackdrop or not f.GetBackdropColor or not f.SetBackdropColor then
 			return
 		end
 		alpha = e.userData.backdropAlpha
@@ -23,7 +23,7 @@ local m = {
 		end
 	end,
 	Reset = function(self, e, f, readOnly)
-		if not e.userData or e.NoBackdrop then
+		if not e.userData or e.NoBackdrop or not f.GetBackdropColor or not f.SetBackdropColor then
 			return
 		end
 		alpha = e.userData.orgBackdropAlpha

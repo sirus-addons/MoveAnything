@@ -9,11 +9,8 @@ local pcall = pcall
 
 local GetCVar = GetCVar
 local GetCVarBool = GetCVarBool
-local GetNumGroupMembers = GetNumGroupMembers
 local InCombatLockdown = InCombatLockdown
-local IsInGroup = IsInGroup
 local IsShiftKeyDown = IsShiftKeyDown
-local UnitAura = UnitAura
 
 local UIParent = UIParent
 
@@ -44,6 +41,35 @@ local function ResetChildren(self, readOnly)
 		ScaleChildren(self, 1)
 		AlphaChildren(self, 1)
 	end
+end
+
+local raidTooltips = {}
+
+local function HideRaidTooltip(tooltip)
+	local owner = tooltip:GetOwner()
+	local name = owner and owner:GetName()
+	if not name or not (name:match("^CompactRaidFrame%d+") or name:match("^CompactRaidGroup%d+Member%d+")) then return end
+	if raidTooltips.buff and name:match("Buff%d+$") or raidTooltips.debuff and name:match("Debuff%d+$") then
+		tooltip:Hide()
+	end
+end
+
+local function RaidTooltipMover(kind)
+	return {
+		w = 100,
+		h = 100,
+		point = {"CENTER", "UIParent", "CENTER", 0, 0},
+		OnMAHide = function(self, hidden)
+			raidTooltips[kind] = hidden
+			if hidden and not raidTooltips.hooked then
+				raidTooltips.hooked = true
+				GameTooltip:HookScript("OnShow", HideRaidTooltip)
+			end
+		end,
+		OnMAPostReset = function()
+			raidTooltips[kind] = nil
+		end
+	}
 end
 
 MovAny.lVirtualMovers = {
@@ -804,10 +830,8 @@ MovAny.lVirtualMovers = {
 			child.MAParent = self
 			if index == 1 then
 				child:SetPoint("BOTTOMLEFT", "PetActionBarFrame", "BOTTOMLEFT", 36, 2)
-				child.SetParent = self
 			else
 				child:SetPoint("LEFT", self.lastChild, "RIGHT", 8, 0)
-				child.SetParent = self
 			end
 		end,
 		OnMAScale = function(self, scale)
@@ -835,7 +859,6 @@ MovAny.lVirtualMovers = {
 				HidenFrame.frameinfo["PetActionBarFrame"] = PetActionBarFrame:GetParent()
 				PetActionBarFrame:SetParent("HidenFrame")
 				PetActionBarFrame:Hide()
-				PetActionBarFrame:UnregisterAllEvents()
 			else
 				if HidenFrame.frameinfo["PetActionBarFrame"] then
 					PetActionBarFrame:SetParent(HidenFrame.frameinfo["PetActionBarFrame"])
@@ -1641,287 +1664,8 @@ MovAny.lVirtualMovers = {
 		OnMAScale = ScaleChildren,
 		OnMAPostReset = ResetChildren
 	},
-	RaidUnitFramesMover = {
-		linkedSize = "CompactRaidFrameContainer",
-		linkedPoint = "CompactRaidFrameContainer",
-		children = {"CompactRaidFrameContainer"},
-		dontLock = true,
-		OnLoad = function(self)
-			hooksecurefunc("CompactRaidFrameManager_SetSetting", function(setting, value, skip)
-				if skip ~= "MASkip" and setting == "Locked" and IsShiftKeyDown() then
-					if not InCombatLockdown() then
-						if value then
-							MovAny:StopMoving(self:GetName())
-						else
-							CompactRaidFrameManager_LockContainer(CompactRaidFrameManager)
-							if not MovAny:GetMoverByFrame(self:GetName()) then
-								MovAny:AttachMover(self:GetName())
-							end
-						end
-					end
-				end
-			end)
-		end,
-		OnMAHook = function(self)
-			local con = _G["CompactRaidFrameContainer"]
-			self.con = con
-			MovAny:UnlockPoint(con)
-			con:ClearAllPoints()
-			con:SetPoint("CENTER", self, "CENTER", 0, 0)
-			MovAny:LockPoint(con)
-		end,
-		OnMAPreReset = function(self)
-			if self.con then
-				MovAny:UnlockPoint(self.con)
-				self.con:SetPoint("TOPLEFT", "CompactRaidFrameManagerContainerResizeFrame", "TOPLEFT", 4, -7)
-				self.con = nil
-			end
-		end,
-		OnMADetach = function()
-			CompactRaidFrameManager_SetSetting("Locked", "lock", "MASkip")
-		end,
-		OnMAAttach = function()
-			if CompactRaidFrameManager_GetSetting("Locked") == "lock" then
-				CompactRaidFrameManager_SetSetting("Locked", "unlock", "MASkip")
-				CompactRaidFrameManager_LockContainer(CompactRaidFrameManager)
-			end
-		end,
-		OnMAAlpha = function(self, alpha)
-			if self.con then
-				if alpha > 0.999 then
-					for i = 1, GetNumRaidMembers(), 1 do
-						local bg = _G["CompactRaidFrame"..i]
-						if bg then
-							bg:EnableDrawLayer("BACKGROUND")
-							bg:EnableDrawLayer("BORDER")
-						end
-					end
-				else
-					for i = 1, GetNumRaidMembers(), 1 do
-					local 	bg = _G["CompactRaidFrame"..i]
-						if bg then
-							bg:DisableDrawLayer("BACKGROUND")
-							bg:DisableDrawLayer("BORDER")
-						end
-					end
-				end
-
-				if self.con.groupMode == "discrete" then
-					if alpha > 0.999 then
-						for i = 1, 8, 1 do
-							for j = 1, 5, 1 do
-								local bg = _G["CompactRaidGroup"..i.."Member"..j]
-								if bg then
-									bg:EnableDrawLayer("BACKGROUND")
-									bg:EnableDrawLayer("BORDER")
-								end
-							end
-						end
-					else
-						for i = 1, 8, 1 do
-							for j = 1, 5, 1 do
-								local bg = _G["CompactRaidGroup"..i.."Member"..j]
-								if bg then
-									bg:DisableDrawLayer("BACKGROUND")
-									bg:DisableDrawLayer("BORDER")
-								end
-							end
-						end
-					end
-				end
-			end
-		end
-	},
-	CompactRaidFrameBuffTooltipsMover = {
-		w = 100,
-		h = 100,
-		point = {"CENTER", "UIParent", "CENTER", 0, 0},
-		OnMAHide = function(self, hidden)
-			if hidden then
-				for i = 1, 40 do
-					for k = 1, 3 do
-						if _G["CompactRaidFrame"..i.."Buff"..k] then
-							_G["CompactRaidFrame"..i.."Buff"..k]:SetScript("OnEnter", function()
-								GameTooltip:Hide()
-							end)
-						end
-						if _G["CompactRaidFrame"..i.."Debuff"..k] then
-							_G["CompactRaidFrame"..i.."Debuff"..k]:SetScript("OnEnter", function()
-								GameTooltip:Hide()
-							end)
-						end
-					end
-				end
-			else
-				for i = 1, 40 do
-					for k = 1, 3 do
-						if _G["CompactRaidFrame"..i.."Buff"..k] then
-							_G["CompactRaidFrame"..i.."Buff"..k]:SetScript("OnEnter", nil)
-						end
-						if _G["CompactRaidFrame"..i.."Debuff"..k] then
-							_G["CompactRaidFrame"..i.."Debuff"..k]:SetScript("OnEnter", nil)
-						end
-					end
-				end
-			end
-		end,
-		OnMAPostReset = function(self)
-			for i = 1, 40 do
-				for k = 1, 3 do
-					if _G["CompactRaidFrame"..i.."Buff"..k] then
-						_G["CompactRaidFrame"..i.."Buff"..k]:SetScript("OnEnter", nil)
-					end
-					if _G["CompactRaidFrame"..i.."Debuff"..k] then
-						_G["CompactRaidFrame"..i.."Debuff"..k]:SetScript("OnEnter", nil)
-					end
-				end
-			end
-		end
-	},
-	CompactRaidFrameDebuffTooltipsMover = {
-		w = 100,
-		h = 100,
-		point = {"CENTER", "UIParent", "CENTER", 0, 0},
-		OnMAHide = function(self, hidden)
-			if hidden then
-				for i = 1, 40 do
-					for k = 1, 3 do
-						if _G["CompactRaidFrame"..i.."Buff"..k] then
-							_G["CompactRaidFrame"..i.."Buff"..k]:SetScript("OnEnter", function()
-								GameTooltip:Hide()
-							end)
-						end
-						if _G["CompactRaidFrame"..i.."Debuff"..k] then
-							_G["CompactRaidFrame"..i.."Debuff"..k]:SetScript("OnEnter", function()
-								GameTooltip:Hide()
-							end)
-						end
-					end
-				end
-			else
-				for i = 1, 40 do
-					for k = 1, 3 do
-						if _G["CompactRaidFrame"..i.."Buff"..k] then
-							_G["CompactRaidFrame"..i.."Buff"..k]:SetScript("OnEnter", nil)
-						end
-						if _G["CompactRaidFrame"..i.."Debuff"..k] then
-							_G["CompactRaidFrame"..i.."Debuff"..k]:SetScript("OnEnter", nil)
-						end
-					end
-				end
-			end
-		end,
-		OnMAPostReset = function(self)
-			for i = 1, 40 do
-				for k = 1, 3 do
-					if _G["CompactRaidFrame"..i.."Buff"..k] then
-						_G["CompactRaidFrame"..i.."Buff"..k]:SetScript("OnEnter", nil)
-					end
-					if _G["CompactRaidFrame"..i.."Debuff"..k] then
-						_G["CompactRaidFrame"..i.."Debuff"..k]:SetScript("OnEnter", nil)
-					end
-				end
-			end
-		end
-	},
-	--[[RaidUnitFramesManagerMover = {
-		linkedSize = "CompactRaidFrameManager",
-		point = {"TOPLEFT", "UIParent", "TOPLEFT", -7, -140},
-		children = {"CompactRaidFrameManager"},
-		dontLock = true,
-		OnLoad = function(self)
-			local b = CreateFrame("Button", "MACompactRaidFrameManagerToggleButton", UIParent, nil, "MADontHook")
-			b:SetSize(16, 64)
-			b:SetNormalTexture("Interface\\RaidFrame\\RaidPanel-Toggle")
---			if GetNumRaidMembers() < 1 then
---				b:Hide()
---			end
-			local tex = b:GetNormalTexture()
-			tex:SetDrawLayer("OVERLAY")
-			tex:SetTexCoord(0, .5, 0, 1)
-			tex:SetSize(self:GetSize())
-			b:SetScript("OnMouseDown", function(self)
-				local tex = self:GetNormalTexture()
-				tex:ClearAllPoints()
-				tex:SetSize(self:GetSize())
-				tex:SetPoint("CENTER", 1, 0)
-			end)
-			b:SetScript("OnMouseUp", function(self)
-				self:GetNormalTexture():SetAllPoints()
-			end)
-			b:SetScript("OnClick", function()
-				CompactRaidFrameManager_Expand(CompactRaidFrameManager)
-			end)
-
-			local man = _G["CompactRaidFrameManager"]
-			local p = {"TOPLEFT", "UIParent", "TOPLEFT", -5, -225}
-			b:SetPoint(unpack(p))
-			local e = MovAny.API:GetElement(b:GetName())
-			if e:IsModified() then
-				e:Sync()
-			end
-			self.button = b
-
-			hooksecurefunc("CompactRaidFrameManager_Expand", function(man)
-				if not self.MAHooked then
-					return
-				end
-				if not InCombatLockdown() then
-					return
-				end
-				MovAny:UnlockPoint(man)
-				man:ClearAllPoints()
-				man:SetPoint("CENTER", self, "CENTER", 0, 0)
-				MovAny:LockPoint(man)
-				b:Hide()
-			end)
-			hooksecurefunc("CompactRaidFrameManager_Collapse", function(man)
-				if not self.MAHooked then
-					return
-				end
-				if not InCombatLockdown() then
-					return
-				end
-				MovAny:UnlockPoint(man)
-				man:ClearAllPoints()
-				man:SetPoint("BOTTOMRIGHT", UIParent, "TOPLEFT", 0, 0)
-				MovAny:LockPoint(man)
---				if GetNumRaidMembers() > 0 then
---					b:Show()
---				end
-			end)
-		end,
-		OnMAHook = function(self)
-			local man = _G["CompactRaidFrameManager"]
-			self.man = man
-			if not self.opt or not self.opt.hidden then
-				if man.collapsed then
-					MovAny:UnlockPoint(man)
-					man:ClearAllPoints()
-					man:SetPoint("BOTTOMRIGHT", UIParent, "TOPLEFT", 0, 0)
-					MovAny:LockPoint(man)
---					if GetNumRaidMembers() > 0 then
---						self.button:Show()
---					end
-				else
-					MovAny:UnlockPoint(man)
-					man:ClearAllPoints()
-					man:SetPoint("CENTER", self, "CENTER", 0, 0)
-					MovAny:LockPoint(man)
-					self.button:Hide()
-				end
-			end
-		end,
-		OnMAPreReset = function(self)
-			local e = MovAny.API:GetElement(self:GetName())
-			if InCombatLockdown() then
-				return
-			end
-			MovAny.Position:Reset(e, self.man, true)
-			self.button:Hide()
-			self.man = nil
-		end,
-	},]]
+	CompactRaidFrameBuffTooltipsMover = RaidTooltipMover("buff"),
+	CompactRaidFrameDebuffTooltipsMover = RaidTooltipMover("debuff"),
 	BagsMover = {
 		w = 100,
 		h = 100,
@@ -1954,9 +1698,9 @@ MovAny.lVirtualMovers = {
 				self:MAScanForChildren()
 			end
 		end,
-		OnMAPostReset = function(self)
+		OnMAPostReset = function(self, readOnly)
 			if not readOnly then
-				updateContainerFrameAnchors()
+				UpdateContainerFrameAnchors()
 			end
 		end
 	},

@@ -58,6 +58,25 @@ function MovAny:FrameEditor(name)
 	end
 end
 
+function MovAny:ResetEditorSetting(name, setting)
+	local f, e, opt = _G[name], self.API:GetElement(name), self:GetUserData(name)
+	if not e or not opt then return end
+	if f and self:ErrorNotInCombat(f, true) and self:DeferChange("ResetEditorSetting", name, setting) then return end
+	if setting == "Strata" then
+		if f and not opt.disabled and opt.orgFrameStrata then f:SetFrameStrata(opt.orgFrameStrata) end
+		opt.frameStrata, opt.orgFrameStrata = nil, nil
+	elseif setting == "Position" then
+		if f and not opt.disabled then self.Position:Reset(e, f) end
+		opt.pos = nil
+	elseif setting == "Layers" then
+		if f and not opt.disabled then self.Layers:Reset(e, f) end
+		opt.disableLayerArtwork, opt.disableLayerBackground, opt.disableLayerBorder = nil, nil, nil
+		opt.disableLayerHighlight, opt.disableLayerOverlay = nil, nil
+	end
+	local editor = self.frameEditors[name]
+	if editor then editor:UpdateEditor() end
+end
+
 function MovAny:CreateFrameEditor(id, name)
 	local funcClearFocus = function(self)
 		self:ClearFocus()
@@ -269,16 +288,15 @@ function MovAny:CreateFrameEditor(id, name)
 	clampToScreenCheck:SetScript("OnClick", function()
 		local opt = fe:VerifyOpt()
 
-		if opt.clampToScreen then
-			opt.clampToScreen = nil
-		else
-			opt.clampToScreen = true
-		end
+		opt.clampToScreen = not not clampToScreenCheck:GetChecked()
 		if fe.editFrame and not opt.disabled and fe.editFrame.SetClampedToScreen then
-			fe.editFrame:SetClampedToScreen(opt.clampToScreen)
-			local mover = MovAny:GetMoverByFrame(fe.editFrame)
-			if mover then
-				mover:SetClampedToScreen(opt.clampToScreen)
+			if MovAny:ErrorNotInCombat(fe.editFrame, true) then
+				MovAny:QueueFrame(fe.e.name)
+			else
+				if opt.orgClampToScreen == nil then opt.orgClampToScreen = not not fe.editFrame:IsClampedToScreen() end
+				fe.editFrame:SetClampedToScreen(opt.clampToScreen)
+				local mover = MovAny:GetMoverByFrame(fe.editFrame)
+				if mover then mover:SetClampedToScreen(opt.clampToScreen) end
 			end
 		end
 		MovAny:UpdateGUIIfShown(true)
@@ -515,7 +533,7 @@ function MovAny:CreateFrameEditor(id, name)
 		if fe.editFrame then
 			p = self:GetRelativePoint(self.Position:GetFirstOrgPoint(opt), fe.editFrame)
 		else
-			p = MovAny:GetFirstOrgPoint(opt)
+			p = MovAny.Position:GetFirstOrgPoint(opt)
 		end
 		if not p then
 			return
@@ -554,7 +572,7 @@ function MovAny:CreateFrameEditor(id, name)
 		if fe.editFrame then
 			p = self:GetRelativePoint(self.Position:GetFirstOrgPoint(opt), fe.editFrame)
 		else
-			p = MovAny:GetFirstOrgPoint(opt)
+			p = MovAny.Position:GetFirstOrgPoint(opt)
 		end
 		if not p then
 			return
@@ -586,11 +604,10 @@ function MovAny:CreateFrameEditor(id, name)
 			if fe.opt and fe.opt.pos then
 				self:SetText(fe.opt.pos[2])
 			else
-				local p = MovAny:GetFirstOrgPoint(fe:VerifyOpt())
-				p = p[2]
-				self:SetText(p)
+				local p = MovAny.Position:GetFirstOrgPoint(fe:VerifyOpt())
+				self:SetText(p and p[2] or "UIParent")
 			end
-		elseif _G[value] then
+		elseif value ~= fe.fn and type(_G[value]) == "table" and _G[value].GetPoint then
 			fe:VerifyOpt()
 			if not fe.opt.orgPos and fe.editFrame then
 				MovAny.Position:StoreOrgPoints(fe.editFrame, fe.opt)
@@ -613,7 +630,7 @@ function MovAny:CreateFrameEditor(id, name)
 
 	local relToEscapeFunc = function(self)
 		local value = self:GetText()
-		if _G[value] then
+		if value ~= fe.fn and type(_G[value]) == "table" and _G[value].GetPoint then
 			fe:VerifyOpt()
 			if not fe.opt.orgPos and fe.editFrame then
 				MovAny.Position:StoreOrgPoints(fe.editFrame, fe.opt)
@@ -631,9 +648,8 @@ function MovAny:CreateFrameEditor(id, name)
 			if fe.opt and fe.opt.pos then
 				self:SetText(fe.opt.pos[2])
 			else
-				local p = MovAny:GetFirstOrgPoint(fe:VerifyOpt())
-				p = p[2]
-				self:SetText(p)
+				local p = MovAny.Position:GetFirstOrgPoint(fe:VerifyOpt())
+				self:SetText(p and p[2] or "UIParent")
 			end
 		end
 		self:ClearFocus()
@@ -658,7 +674,7 @@ function MovAny:CreateFrameEditor(id, name)
 		if fe.editFrame then
 			p = self:GetRelativePoint(self.Position:GetFirstOrgPoint(opt), fe.editFrame)
 		else
-			p = MovAny:GetFirstOrgPoint(opt)
+			p = MovAny.Position:GetFirstOrgPoint(opt)
 		end
 		if not p then
 			return
@@ -822,7 +838,7 @@ function MovAny:CreateFrameEditor(id, name)
 		if fe.editFrame then
 			p = self:GetRelativePoint(self.Position:GetFirstOrgPoint(opt), fe.editFrame)
 		else
-			p = MovAny:GetFirstOrgPoint(opt)
+			p = MovAny.Position:GetFirstOrgPoint(opt)
 		end
 		if not p then
 			return
@@ -999,7 +1015,7 @@ function MovAny:CreateFrameEditor(id, name)
 		if fe.editFrame then
 			p = self:GetRelativePoint(self.Position:GetFirstOrgPoint(opt), fe.editFrame)
 		else
-			p = MovAny:GetFirstOrgPoint(opt)
+			p = MovAny.Position:GetFirstOrgPoint(opt)
 		end
 		if not p then
 			return
@@ -1633,9 +1649,6 @@ function MovAny:CreateFrameEditor(id, name)
 	local hideLayerFunc = function(self)
 		local opt = fe:VerifyOpt()
 
-		if fe.editFrame and not opt.disabled then
-			MovAny.Layers:Reset(fe.e, fe.editFrame, true)
-		end
 		local layer
 		if self == hideArtworkCheck then
 			layer = "disableLayerArtwork"
@@ -1648,13 +1661,10 @@ function MovAny:CreateFrameEditor(id, name)
 		elseif self == hideOverlayCheck then
 			layer = "disableLayerOverlay"
 		end
-		opt[layer] = self:GetChecked()
-
-		if fe.editFrame and not opt.disabled then
-			MovAny.Layers:Apply(fe.e, fe.editFrame)
-		end
+		local value = self:GetChecked() and true or nil
+		MovAny:SetFrameLayer(fe.e.name, layer, value)
 		if opt.groups and not IsShiftKeyDown() then
-			MovAny:GroupLayers(fe.e, opt.groups, layer, opt)
+			MovAny:GroupLayers(fe.e, opt.groups, layer, value)
 		end
 
 		MovAny:UpdateGUIIfShown(true)
@@ -1667,23 +1677,12 @@ function MovAny:CreateFrameEditor(id, name)
 	hideLayersHeading:SetPoint("TOPLEFT", alphaLabel, "BOTTOMLEFT", 0, -10)
 	hideLayersHeading:SetText("Hide Layer")
 
-	local layersResetButton = CreateFrame("Button", fn.."PointResetButton", fe, "MAButtonTemplate")
+	local layersResetButton = CreateFrame("Button", fn.."LayersResetButton", fe, "MAButtonTemplate")
 	layersResetButton:SetSize(20, 20)
 	layersResetButton:SetPoint("TOPLEFT", hideLayersHeading, "TOPRIGHT", 0, -1)
 	layersResetButton:SetText("R")
 	layersResetButton:SetScript("OnClick", function()
-		local opt = fe:VerifyOpt()
-		if fe.editFrame and opt then
-			if opt.disabled then
-				opt.disableLayerArtwork = nil
-				opt.disableLayerBackground = nil
-				opt.disableLayerBorder = nil
-				opt.disableLayerHighlight = nil
-				opt.disableLayerOverlay = nil
-			else
-				MovAny.Layers:Reset(fe.e, fe.editFrame)
-			end
-		end
+		MovAny:ResetEditorSetting(fe.e.name, "Layers")
 		hideArtworkCheck:SetChecked(nil)
 		hideBackgroundCheck:SetChecked(nil)
 		hideBorderCheck:SetChecked(nil)
@@ -1737,18 +1736,10 @@ function MovAny:CreateFrameEditor(id, name)
 				if not opt.orgFrameStrata then
 					opt.orgFrameStrata = editFrame:GetFrameStrata()
 				end
-				if not InCombatLockdown() or not MovAny:IsProtected(editFrame) then
+				if not MovAny:ErrorNotInCombat(editFrame, true) then
 					editFrame:SetFrameStrata(opt.frameStrata)
 				else
-					local closure = function(f, fs)
-						return function()
-							if MovAny:IsProtected(f) and InCombatLockdown() then
-								return true
-							end
-							f:SetFrameStrata(fs)
-						end
-					end
-					MovAny.pendingActions[fe.e.name..":SetFrameStrata"] = closure(editFrame, opt.frameStrata)
+					MovAny:QueueFrame(fe.e.name)
 				end
 			end
 
@@ -1793,28 +1784,9 @@ function MovAny:CreateFrameEditor(id, name)
 
 
 		if strataDropDownButton:GetText() ~= fs then
-			if editFrame and not opt.disabled then
-				if not InCombatLockdown() or not MovAny:IsProtected(editFrame) then
-					editFrame:SetFrameStrata(fs)
-				else
-					local closure = function(f, fs)
-						return function()
-							if MovAny:IsProtected(f) and InCombatLockdown() then
-								return true
-							end
-							f:SetFrameStrata(fs)
-						end
-					end
-					MovAny.pendingActions[fe.e.name..":SetFrameStrata"] = closure(editFrame, fs)
-				end
-			end
-			opt.frameStrata = fs
-
+			MovAny:ResetEditorSetting(fe.e.name, "Strata")
 			UIDropDownMenu_Initialize(strataDropDownButton, strataDropDown_MenuInit)
 			UIDropDownMenu_SetSelectedValue(strataDropDownButton, fs)
-
-			opt.orgFrameStrata = nil
-			opt.frameStrata = nil
 		end
 
 		MovAny:UpdateGUIIfShown(true)
@@ -1824,26 +1796,31 @@ function MovAny:CreateFrameEditor(id, name)
 	local unregisterAllEventsCheck = CreateFrame("CheckButton", fn.."UnregAllEventsCheckButton", fe, "MACheckButtonTemplate")
 	unregisterAllEventsCheck:SetPoint("TOPLEFT", strataLabel, "BOTTOMLEFT", 0, -20)
 	unregisterAllEventsCheck:SetScript("OnClick", function(self)
-		if not self:GetChecked() or (type(self.confirm) == "number" and self.confirm + 5 >= time()) then
-			fe:VerifyOpt()
-			local opt = fe.opt
-
-			if opt.unregisterAllEvents then
-				opt.unregisterAllEvents = nil
-			else
-				opt.unregisterAllEvents = true
-				if fe.editFrame then
-					fe.editFrame:UnregisterAllEvents()
+		local target = fe.editFrame
+		if not target or not target.UnregisterAllEvents then return end
+		local confirm = self.confirm
+		self.confirm = nil
+		if self:GetChecked() then
+			if not confirm or confirm.frame ~= target or confirm.profile ~= MovAny.userData or confirm.expires < time() then
+				self.confirm = {frame = target, profile = MovAny.userData, expires = time() + 5}
+				self:SetChecked(false)
+				maPrint(MOVANY.FE_UNREGISTER_ALL_EVENTS_CONFIRM)
+				return
+			end
+			local opt = fe:VerifyOpt()
+			opt.unregisterAllEvents = true
+			if not opt.disabled then
+				if MovAny:ErrorNotInCombat(target, true) or InCombatLockdown() or MovAny:IsEditing() then
+					MovAny:QueueFrame(fe.e.name)
+				else
+					target:UnregisterAllEvents()
 				end
 			end
-			self.confirm = nil
-			MovAny:UpdateGUIIfShown(true)
 		else
-			self.confirm = time()
-			maPrint(MOVANY.FE_UNREGISTER_ALL_EVENTS_CONFIRM)
-
-			self:SetChecked(not self:GetChecked())
+			local opt = fe:VerifyOpt(true)
+			if opt then opt.unregisterAllEvents = nil end
 		end
+		MovAny:UpdateGUIIfShown(true)
 	end)
 	unregisterAllEventsCheck.tooltipText = MOVANY.FE_UNREGISTER_ALL_EVENTS_TOOLTIP
 	_G[unregisterAllEventsCheck:GetName().."Text"]:SetText("Unregister all events")
@@ -1860,9 +1837,13 @@ function MovAny:CreateFrameEditor(id, name)
 				opt.forcedLock = nil
 			else
 				opt.forcedLock = true
-				if fe.editFrame then
-					fe.editFrame.MASetPoint = fe.editFrame.SetPoint
-					fe.editFrame.SetPoint = MovAny.fVoid
+			end
+			if fe.editFrame then
+				if MovAny:ErrorNotInCombat(fe.editFrame, true) then
+					MovAny:QueueFrame(fe.e.name)
+				else
+					MovAny:UnlockPoint(fe.editFrame)
+					if opt.forcedLock or opt.pos then MovAny:LockPoint(fe.editFrame, opt) end
 				end
 			end
 			self.confirm = nil
@@ -1884,8 +1865,8 @@ function MovAny:CreateFrameEditor(id, name)
 	revertButton:SetText("Revert")
 	revertButton.tooltipText = "Revert to the modifications this element had when this editor was opened"
 	revertButton:SetScript("OnClick", function()
-		if fe.editFrame and (InCombatLockdown() and MovAny:IsProtected(fe.editFrame)) then
-			maPrint(string.format(MOVANY.FRAME_PROTECTED_DURING_COMBAT, fe.e.name))
+		if fe.editFrame and MovAny:ErrorNotInCombat(fe.editFrame) then
+			return
 		else
 			local mover
 			if fe.editFrame then
@@ -1963,7 +1944,7 @@ function MovAny:CreateFrameEditor(id, name)
 		if not f then
 			return
 		end
-		if not MovAny:IsProtected(f) or not InCombatLockdown() then
+		if not MovAny:ErrorNotInCombat(f, true) then
 			if f:IsShown() then
 				if (opt and opt.UIPanelWindows) or UIPanelWindows[ f:GetName() ] then
 					HideUIPanel(f)
@@ -2087,11 +2068,7 @@ function MovAny:CreateFrameEditor(id, name)
 		if not opt.pos then
 			return
 		end
-		if fe.editFrame then
-			MovAny.Position:Reset(fe.e, fe.editFrame)
-		else
-			opt.pos = nil
-		end
+		MovAny:ResetEditorSetting(fe.e.name, "Position")
 
 		fe.updating = true
 
@@ -2148,11 +2125,9 @@ function MovAny:CreateFrameEditor(id, name)
 
 
 	fe.LoadFrame = function(self, name)
-		if self.o then
-			MovAny.frameEditors[self.e.name] = nil
-		end
-
-		local e = MovAny.API:GetElement(name)
+		if self.e then MovAny.frameEditors[self.e.name] = nil end
+		local e = MovAny.API:AddElementIfNew(name)
+		if not e then return end
 		if e.runOnce then
 			if not e.runOnce() then
 				e.runOnce = nil
@@ -2166,22 +2141,9 @@ function MovAny:CreateFrameEditor(id, name)
 		self.opt = MovAny:GetUserData(name, nil, true)
 		self.e = e
 
-		if not self.e then
-			if self.editFrame then
-				MovAny:AddFrameToMovableList(name, name)
-				self.e = MovAny:GetFrame(name)
-				if not self.e then
-					self:CloseDialog()
-					return
-				end
-			else
-				self:CloseDialog()
-				return
-			end
-		end
-
 		fe.fn = name
 
+		unregisterAllEventsCheck.confirm = nil
 		self.initialOpt = MA_tdeepcopy(self.opt)
 
 		MovAny.frameEditors[name] = self
@@ -2215,7 +2177,9 @@ function MovAny:CreateFrameEditor(id, name)
 
 		if not editFrame or editFrame.IsClampedToScreen then
 			clampToScreenCheck:Show()
-			clampToScreenCheck:SetChecked((opt and opt.clampToScreen) or (editFrame and editFrame:IsClampedToScreen()))
+			local clamp = opt and opt.clampToScreen
+			if clamp == nil and editFrame then clamp = editFrame:IsClampedToScreen() end
+			clampToScreenCheck:SetChecked(clamp)
 		else
 			clampToScreenCheck:Hide()
 		end
@@ -2348,8 +2312,9 @@ function MovAny:CreateFrameEditor(id, name)
 		end
 	end
 
-	fe.CloseDialog = function(self)
-		if IsShiftKeyDown() and IsControlKeyDown() and IsAltKeyDown() then
+	fe.CloseDialog = function(self, force)
+		unregisterAllEventsCheck.confirm = nil
+		if not force and IsShiftKeyDown() and IsControlKeyDown() and IsAltKeyDown() then
 			ReloadUI()
 		else
 			self:Hide()
@@ -2362,15 +2327,9 @@ function MovAny:CreateFrameEditor(id, name)
 	end
 
 	fe.VerifyOpt = function(self, dontCreate)
-		local opt = MovAny:GetUserData(fe.e.name)
-		if not opt then
-			if dontCreate then
-				fe.opt = nil
-			else
-				fe.opt = fe.editFrame and MovAny:HookFrame(MovAny.API:GetElement(fe.e.name), fe.editFrame) or nil
-			end
-		end
-		return fe.opt
+		local opt = MovAny:GetUserData(fe.e.name, nil, not dontCreate)
+		fe.opt = opt
+		return opt
 	end
 
 	fe.WritePoint = function(self, updateEditor)
@@ -2399,24 +2358,16 @@ function MovAny:CreateFrameEditor(id, name)
 
 		if editFrame and not opt.disabled then
 			local mover = MovAny:GetMoverByFrame(fn)
-			if mover and (not InCombatLockdown() or not MovAny:IsProtected(editFrame)) then
+			if mover and (not MovAny:ErrorNotInCombat(editFrame, true)) then
 				mover.dontUpdate = true
 				MovAny:DetachMover(mover)
 			end
-			if not InCombatLockdown() or not MovAny:IsProtected(editFrame) then
+			if not MovAny:ErrorNotInCombat(editFrame, true) then
 				MovAny.Position:Apply(fe.e, editFrame)
 			else
-				local closure = function(f, opt)
-					return function()
-						if MovAny:IsProtected(f) and InCombatLockdown() then
-							return true
-						end
-						MovAny.Position:Apply(fe.e, f)
-					end
-				end
-				MovAny.pendingActions[fe.e.name..":SetPoint"] = closure(editFrame, opt)
+				MovAny:QueueFrame(fe.e.name)
 			end
-			if mover and (not InCombatLockdown() or not MovAny:IsProtected(editFrame)) then
+			if mover and (not MovAny:ErrorNotInCombat(editFrame, true)) then
 				MovAny:AttachMover(fn)
 			end
 		end
@@ -2444,7 +2395,7 @@ function MovAny:CreateFrameEditor(id, name)
 		fe.updating = true
 
 		local mover = MovAny:GetMoverByFrame(fn)
-		if mover and (not InCombatLockdown() or not MovAny:IsProtected(editFrame)) then
+		if mover and (not MovAny:ErrorNotInCombat(editFrame, true)) then
 			mover.dontUpdate = true
 			MovAny:StopMoving(fn)
 		end
@@ -2461,7 +2412,7 @@ function MovAny:CreateFrameEditor(id, name)
 				opt.pos[5] = opt.pos[5] / scale
 			end
 			if opt.groups and not IsShiftKeyDown() then
-				MovAny:GroupScale(fe.e, opt.groups, scale - (opt.scale or (editFrame and editFrame:GetScale())), scale)
+				MovAny:GroupScale(fe.e, opt.groups, scale - (opt.scale or (editFrame and editFrame:GetScale()) or 1), scale)
 			end
 
 			if scale ~= opt.scale then
@@ -2470,29 +2421,20 @@ function MovAny:CreateFrameEditor(id, name)
 			opt.scale = scale
 
 			if editFrame and not opt.disabled then
-				if not InCombatLockdown() or not MovAny:IsProtected(editFrame) then
+				if not MovAny:ErrorNotInCombat(editFrame, true) then
 					MovAny.Scale:Apply(fe.e, editFrame)
 					MovAny.Position:Apply(fe.e, editFrame)
 				else
-					local closure = function(f, opt)
-						return function()
-							if MovAny:IsProtected(f) and InCombatLockdown() then
-								return true
-							end
-							MovAny.Scale:Apply(fe.e, f)
-							MovAny.Position:Apply(fe.e, f)
-						end
-					end
-					MovAny.pendingActions[fn..":SetScale"] = closure(editFrame, opt)
+					MovAny:QueueFrame(fe.e.name)
 				end
 			end
-			if opt.scale == opt.orgScale then
+			if opt.scale == opt.orgScale and not MovAny:ErrorNotInCombat(editFrame, true) then
 				opt.scale = nil
 				opt.orgScale = nil
 			end
 		end
 
-		if mover and (not InCombatLockdown() or not MovAny:IsProtected(editFrame)) then
+		if mover and (not MovAny:ErrorNotInCombat(editFrame, true)) then
 			MovAny:AttachMover(fn)
 		end
 
@@ -2554,27 +2496,19 @@ function MovAny:CreateFrameEditor(id, name)
 
 		fe.updating = true
 		local mover = MovAny:GetMoverByFrame(fn)
-		if mover and (not InCombatLockdown() or not MovAny:IsProtected(editFrame)) then
+		if mover and (not MovAny:ErrorNotInCombat(editFrame, true)) then
 			mover.dontUpdate = true
 			MovAny:StopMoving(fn)
 		end
 
 		if editFrame then
-			if not InCombatLockdown() or not MovAny:IsProtected(editFrame) then
+			if not MovAny:ErrorNotInCombat(editFrame, true) then
 				MovAny.Scale:Apply(fe.e, editFrame)
 			else
-				local closure = function(f, opt)
-					return function()
-						if MovAny:IsProtected(f) and InCombatLockdown() then
-							return true
-						end
-						MovAny.Scale:Apply(fe.e, f)
-					end
-				end
-				MovAny.pendingActions[fn..":Scale"] = closure(editFrame, opt)
+				MovAny:QueueFrame(fe.e.name)
 			end
 		end
-		if mover and (not InCombatLockdown() or not MovAny:IsProtected(editFrame)) then
+		if mover and (not MovAny:ErrorNotInCombat(editFrame, true)) then
 			MovAny:AttachMover(fn)
 		end
 
@@ -2601,12 +2535,16 @@ function MovAny:CreateFrameEditor(id, name)
 			end
 			opt.alpha = alpha
 
-			if fe.editFrame then
-				MovAny.Alpha:Apply(fe.e, fe.editFrame)
-			end
-			if opt.alpha == opt.orgAlpha then
-				opt.alpha = nil
-				opt.orgAlpha = nil
+			if fe.editFrame and not opt.disabled then
+				if MovAny:ErrorNotInCombat(fe.editFrame, true) then
+					MovAny:QueueFrame(fe.e.name)
+				else
+					if opt.alpha == opt.orgAlpha then
+						MovAny.Alpha:Reset(fe.e, fe.editFrame, false, opt)
+					else
+						MovAny.Alpha:Apply(fe.e, fe.editFrame, opt)
+					end
+				end
 			end
 
 			MovAny:UpdateGUIIfShown(true)
@@ -2953,9 +2891,10 @@ function MovAny:CreateFrameEditor(id, name)
 	fe.GeneratePoint = function(fe)
 		local relTo = relToEdit:GetText()
 
-		if not _G[relTo] then
-			maPrint(string.format(MOVANY.ELEMENT_NOT_FOUND_NAMED, value))
-			return nil
+		local relative = _G[relTo]
+		if type(relative) ~= "table" or not relative.GetPoint or relTo == fe.fn then
+			relTo = "UIParent"
+			relToEdit:SetText(relTo)
 		end
 
 		return {pointDropDownButton.selectedValue, relTo, relPointDropDownButton.selectedValue, xSlider:GetValue(), ySlider:GetValue()}
