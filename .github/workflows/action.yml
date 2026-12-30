@@ -2,7 +2,7 @@ name: Addon release
 'on':
   push:
     branches:
-      - master
+      - reborn
     paths-ignore:
       - '.github/**'
       - '.screenshots/**'
