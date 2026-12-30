@@ -3591,10 +3591,10 @@ end
 
 function MovAny:MoverOnHide()
 	local firstMover = self:GetFirstMover()
+	self.currentMover = firstMover
 	if not MADB.alwaysShowNudger and firstMover == nil then
 		MANudger:Hide()
 	else
-		self.currentMover = firstMover
 		self:NudgerFrameRefresh()
 	end
 end
@@ -5379,7 +5379,7 @@ function MAMoverTemplate_OnMouseWheel(self, dir)
 	MovAny:MoverOnMouseWheel(self, dir)
 end
 
-function MANudgeButton_OnClick(self, event, button)
+function MANudgeButton_OnClick(self, button)
 	MovAny:Nudge(self.dir, button)
 end
 
