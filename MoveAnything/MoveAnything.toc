@@ -1,5 +1,5 @@
 ## Interface: 50400
-## X-SIRUS-VERSION: 1
+## X-SIRUS-VERSION: 2
 ## Title: MoveAnything
 ## Version: 18.0.8
 ## Author: Sirus
